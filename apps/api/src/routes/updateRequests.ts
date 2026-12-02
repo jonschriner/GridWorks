@@ -1,15 +1,15 @@
-import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
-import type { Column } from '@gridworks/shared';
+import type { CellChange, Column } from '@gridworks/shared';
 import { EMAIL_RE } from '../auth/index.js';
 import type { AppContext } from '../context.js';
 import { iso, isoOrNull, json } from '../db/index.js';
 import { badRequest, conflict, gone, notFound } from '../errors.js';
 import { requireSheet } from '../services/access.js';
+import { updateCells } from '../services/cells.js';
 import { loadColumns, loadRows } from '../services/sheetData.js';
-import { signToken, verifyToken } from '../services/tokens.js';
-import { addDays, body, currentUser, nowIso, params } from './util.js';
-import { updateCells } from './sheets.js';
+import { createUpdateRequest } from '../services/updateRequests.js';
+import { verifyToken } from '../services/tokens.js';
+import { body, currentUser, nowIso, params } from './util.js';
 
 const DEFAULT_EXPIRY_DAYS = 14;
 const MAX_EXPIRY_DAYS = 60;
@@ -66,20 +66,16 @@ export function updateRequestRoutes(app: FastifyInstance, ctx: AppContext) {
     columnIds = [...new Set(columnIds)];
     const days = b.expiresInDays ?? DEFAULT_EXPIRY_DAYS;
     if (!Number.isFinite(days) || days <= 0 || days > MAX_EXPIRY_DAYS) throw badRequest(`expiresInDays must be between 1 and ${MAX_EXPIRY_DAYS}.`);
-    const id = randomUUID();
-    const expiresAt = addDays(days);
     const message = b.message ? String(b.message).slice(0, 2000) : null;
-    await db.query(
-      `INSERT INTO update_requests (id, sheet_id, row_id, recipient_email, column_ids, message, created_by, created_at, expires_at)
-       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9)`,
-      [id, sheetId, rowId, email, JSON.stringify(columnIds), message, user.email, nowIso(), expiresAt],
-    );
-    const token = signToken({ rid: id, exp: Math.floor(Date.parse(expiresAt) / 1000) }, cfg.updateRequestSecret);
-    const link = `${cfg.publicBaseUrl}/u/${token}`;
-    await ctx.email.send({
-      to: email,
-      subject: `Update request: ${sheet.name}`,
-      text: `${user.displayName} (${user.email}) asked you to update a row in "${sheet.name}".${message ? `\n\n"${message}"` : ''}\n\nOpen this link (no sign-in needed, expires ${expiresAt.slice(0, 10)}):\n${link}`,
+    const { id, link, expiresAt } = await createUpdateRequest(ctx, {
+      sheet,
+      rowId,
+      recipient: email,
+      columnIds,
+      message,
+      expiresInDays: days,
+      createdBy: user.email,
+      senderLabel: `${user.displayName} (${user.email})`,
     });
     req.log.info({ updateRequest: id, link }, 'update request created');
     return reply.code(201).send({ id, link, expiresAt, columnIds });
@@ -150,20 +146,22 @@ export function updateRequestRoutes(app: FastifyInstance, ctx: AppContext) {
     // Claim the request first so two concurrent submissions cannot both succeed.
     const claimed = await db.query<{ id: string }>('UPDATE update_requests SET completed_at = $2 WHERE id = $1 AND completed_at IS NULL RETURNING id', [ur.id, nowIso()]);
     if (!claimed.length) throw conflict('This update request has already been submitted.');
-    let changed: number;
+    let changes: CellChange[];
     try {
-      changed = await updateCells(db, {
+      changes = await updateCells(db, {
         sheetId: ur.sheetId,
         rowId: ur.rowId,
         updates: cells,
         userEmail: ur.recipientEmail,
         via: 'update_request',
         allowedColumnIds: ur.columnIds,
+        canEditLocked: false,
       });
     } catch (e) {
       await db.query('UPDATE update_requests SET completed_at = NULL WHERE id = $1', [ur.id]);
       throw e;
     }
-    return { ok: true, changed };
+    await ctx.automations.dispatch({ sheetId: ur.sheetId, rowId: ur.rowId, kind: 'changed', changes, actor: ur.recipientEmail });
+    return { ok: true, changed: changes.length };
   });
 }

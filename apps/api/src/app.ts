@@ -6,6 +6,7 @@ import { metaRoutes } from './routes/meta.js';
 import { shareRoutes } from './routes/shares.js';
 import { sheetRoutes } from './routes/sheets.js';
 import { updateRequestRoutes } from './routes/updateRequests.js';
+import { automationRoutes } from './routes/automations.js';
 import { workspaceRoutes } from './routes/workspaces.js';
 import { staticHandler } from './static.js';
 
@@ -56,6 +57,7 @@ export async function buildApp(ctx: AppContext, opts: BuildOptions = {}): Promis
   shareRoutes(app, ctx);
   collabRoutes(app, ctx);
   updateRequestRoutes(app, ctx);
+  automationRoutes(app, ctx);
 
   app.setNotFoundHandler(staticHandler(ctx.cfg.webDistDir));
   return app;

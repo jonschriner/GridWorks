@@ -6,6 +6,7 @@ import { createDb } from './db/index.js';
 import { migrate } from './db/migrate.js';
 import { createEmailSender } from './email/index.js';
 import { createStorage } from './storage/index.js';
+import { AutomationEngine } from './services/automation/engine.js';
 import { isEmpty, seedDemo } from './seed.js';
 
 /** Create DB + drivers, run migrations, and seed demo data when configured and empty. */
@@ -19,11 +20,13 @@ export async function createContext(cfg: Config, log: (m: string) => void = cons
     await seedDemo(db);
     log('seeded demo data');
   }
+  const email = createEmailSender(cfg.email, log);
   return {
     cfg,
     db,
     storage: createStorage(cfg.storage),
-    email: createEmailSender(cfg.email, log),
+    email,
     auth: createAuthenticator(cfg, db),
+    automations: new AutomationEngine({ db, email, cfg, log: (m, e) => log(`${m}: ${e instanceof Error ? e.message : String(e)}`) }),
   };
 }
