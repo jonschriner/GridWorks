@@ -1,7 +1,10 @@
 import type {
   Attachment,
   AuditEntry,
+  CellFormatChange,
   CellRaw,
+  CfRule,
+  CfRuleDefinition,
   Column,
   ColumnOptions,
   ColumnType,
@@ -80,6 +83,21 @@ export interface PublicUpdateRequest {
   values: Record<string, CellRaw>;
 }
 
+/** Patch for static formats: a value sets, null clears, omitted leaves the property alone. */
+export interface FormatPatch {
+  background?: string | null;
+  color?: string | null;
+  bold?: boolean | null;
+  italic?: boolean | null;
+  underline?: boolean | null;
+  strikethrough?: boolean | null;
+}
+export interface FormatTarget {
+  rowIds?: string[];
+  columnIds?: string[];
+  cells?: { rowId: string; columnId: string }[];
+}
+
 export const api = {
   me: () => request<Me>('GET', '/api/me'),
   devUsers: () => request<DevUser[]>('GET', '/api/dev/users', undefined, { auth: false }),
@@ -107,6 +125,12 @@ export const api = {
   deleteRow: (id: string, rowId: string) => request<{ rows: Row[] }>('DELETE', `${s(id)}/rows/${rowId}`),
   rowOp: (id: string, rowId: string, op: 'indent' | 'outdent' | 'move-up' | 'move-down') => request<{ rows: Row[] }>('POST', `${s(id)}/rows/${rowId}/${op}`, {}),
   moveRow: (id: string, rowId: string, parentId: string | null, index: number) => request<{ rows: Row[] }>('POST', `${s(id)}/rows/${rowId}/move`, { parentId, index }),
+
+  addCfRule: (id: string, rule: CfRuleDefinition) => request<{ rule: CfRule; rules: CfRule[] }>('POST', `/cf-rules`, rule),
+  updateCfRule: (id: string, ruleId: string, patch: Partial<CfRuleDefinition>) => request<{ rule: CfRule; rules: CfRule[] }>('PATCH', `/cf-rules/`, patch),
+  deleteCfRule: (id: string, ruleId: string) => request<{ rules: CfRule[] }>('DELETE', `/cf-rules/`),
+  reorderCfRules: (id: string, ruleIds: string[]) => request<{ rules: CfRule[] }>('POST', `/cf-rules/reorder`, { ruleIds }),
+  setFormats: (id: string, target: FormatTarget, style: FormatPatch) => request<{ changes: CellFormatChange[] }>('POST', `/formats`, { ...target, style }),
 
   history: (id: string, rowId: string, columnId?: string) =>
     request<AuditEntry[]>('GET', `${s(id)}/history?rowId=${rowId}${columnId ? `&columnId=${columnId}` : ''}`),

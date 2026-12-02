@@ -233,6 +233,15 @@ Errors are JSON `{ "error": "...", "code": "..." }` with 400/401/403/404/409/410
 
 ---
 
+## Conditional formatting and cell formats (`packages/shared/src/formatting`)
+
+- **Rules** are an ordered list per sheet (`sheet_cf_rules`, migration `004_formatting.sql`). Each has an AND/OR condition tree over column conditions, a scope (whole row or chosen columns) and a style (fill, text colour, bold/italic/underline/strikethrough).
+- **Evaluation** (pure, `resolveRowStyles`): rules run top to bottom; the first matching rule wins *per property*, and properties it leaves unset fall through to lower rules. Any rule beats a static format. Blank and unchecked checkboxes count as blank; formulas are evaluated on computed values and errors never match; `inLast`/`inNext` include today.
+- **Static formats** (bold, colours, etc. on a cell, row or column) live in `sheet_cell_formats` (sparse, one row per formatted cell).
+- **API**: rules and formats are returned with the sheet payload; `POST/PATCH/DELETE /api/sheets/:id/cf-rules[/:ruleId]`, `POST .../cf-rules/reorder`, `POST .../formats` (editor+, audited).
+- **Import** from Smartsheet captures: `npm run cf-import -w @gridworks/api -- [--sheet id] [--dry-run] [--details]` converts `import_artifacts` rows into rules and formats (idempotent) and prints a report of rules it could not convert (codes: unparsed, unknown-column, unsupported, bad-value, empty-style, bad-style, truncated). Report output contains indexes and codes only unless `--details` is given.
+- **Limits**: font, size, alignment and number formats are not modelled; the editor does not edit nested groups; the grid selects a single cell, so the format toolbar offers a cell/row/column scope.
+
 ## Configuration
 
 See `.env.example` for every variable. The important ones:

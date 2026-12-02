@@ -1,17 +1,21 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { can, type Column, type Me, type Row, type SheetPayload, type SheetSettings } from '@gridworks/shared';
-import { api, type Contact } from '../api';
+import { can, type CellStyle, type CfRule, type Column, type Me, type Row, type SheetPayload, type SheetSettings } from '@gridworks/shared';
+import { api, type Contact, type FormatPatch } from '../api';
 import { CardView } from '../components/CardView';
 import { ColumnDialog } from '../components/ColumnDialog';
+import { ConditionalFormattingDialog } from '../components/ConditionalFormattingDialog';
+import { FormatToolbar, type FormatScope } from '../components/FormatToolbar';
 import { GanttView } from '../components/GanttView';
 import { Grid, type RowCommand, type Selection } from '../components/Grid';
 import { RowPanel } from '../components/RowPanel';
 import { ShareDialog } from '../components/ShareDialog';
 import { SummaryPanel } from '../components/SummaryPanel';
+import { applyFormatChanges, useCellStyles } from '../formatting/cellStyles';
 import { editorText, parseEditorText } from '../format';
 import { Link } from '../router';
 
 type View = 'grid' | 'gantt' | 'card';
+const NO_STYLE: CellStyle = {};
 
 export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; me: Me; internalDomains: string[] }) {
   const [data, setData] = useState<SheetPayload | null>(null);
@@ -24,6 +28,7 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
   const [panelRowId, setPanelRowId] = useState<string | null>(null);
   const [columnDialog, setColumnDialog] = useState<{ column: Column | null } | null>(null);
   const [sharing, setSharing] = useState(false);
+  const [cfOpen, setCfOpen] = useState(false);
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [formulaText, setFormulaText] = useState('');
   const [focusToken, setFocusToken] = useState(0);
@@ -79,6 +84,7 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
     }
     return out;
   }, [rows, collapsed]);
+  const cellStyles = useCellStyles(columns, data?.cfRules, data?.cellFormats);
   const rowNumbers = useMemo(() => new Map(rows.map((r, i) => [r.id, i + 1])), [rows]);
 
   const role = data?.role ?? null;
@@ -119,6 +125,17 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
       setRows(r.rows);
       if (columns.find((c) => c.id === colId)?.type === 'contact') api.contacts(sheetId).then(setContacts, () => undefined);
     });
+
+  const applyFormat = (patch: FormatPatch, scope: FormatScope) => {
+    if (!selected) return;
+    const target =
+      scope === 'row' ? { rowIds: [selected.rowId] } : scope === 'column' ? { columnIds: [selected.colId] } : { cells: [{ rowId: selected.rowId, columnId: selected.colId }] };
+    return guard(async () => {
+      const { changes } = await api.setFormats(sheetId, target, patch);
+      setData((d) => (d ? { ...d, cellFormats: applyFormatChanges(d.cellFormats, changes) } : d));
+      refocus();
+    });
+  };
 
   const primaryId = columns.find((c) => c.isPrimary)?.id ?? columns[0]?.id;
   const rowCommand = (cmd: RowCommand, rowId: string) =>
@@ -241,6 +258,15 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
           <button onClick={() => setCollapsed(new Set())}>Expand all</button>
           <button onClick={() => setCollapsed(new Set(hasChildren))}>Collapse all</button>
           <span className="divider" />
+          <FormatToolbar
+            current={(selected && data.cellFormats[selected.rowId]?.[selected.colId]) || NO_STYLE}
+            disabled={!perm.editCells || !selected}
+            onApply={applyFormat}
+          />
+          <button onClick={() => setCfOpen(true)} title="Highlight rows and cells automatically based on their values">
+            Conditional formatting
+          </button>
+          <span className="divider" />
           <button onClick={() => selRowId && openRow(selRowId)} disabled={!selRowId}>
             Row details
           </button>
@@ -293,6 +319,7 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
               onDropRow={dropRow}
               onAddColumn={() => setColumnDialog({ column: null })}
               focusToken={focusToken}
+              cellStyles={cellStyles}
             />
           )}
           {view === 'gantt' && (
@@ -389,6 +416,17 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
                 }
               : undefined
           }
+        />
+      )}
+      {cfOpen && (
+        <ConditionalFormattingDialog
+          sheetId={sheetId}
+          rules={data.cfRules}
+          columns={columns}
+          rows={rows}
+          canEdit={perm.editCells}
+          onRules={(cfRules: CfRule[]) => setData((d) => (d ? { ...d, cfRules } : d))}
+          onClose={() => setCfOpen(false)}
         />
       )}
       {sharing && (
