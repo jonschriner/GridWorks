@@ -1,3 +1,5 @@
+import type { CellFormats, CfRule } from './formatting/types.js';
+
 export type ColumnType =
   | 'text'
   | 'number'
@@ -95,6 +97,10 @@ export interface SheetPayload {
   columns: Column[];
   rows: Row[];
   summaryFields: SummaryField[];
+  /** Conditional-formatting rules in priority order (top wins). */
+  cfRules: CfRule[];
+  /** Static per-cell formats keyed by row id then column id. */
+  cellFormats: CellFormats;
 }
 
 export interface Share {
