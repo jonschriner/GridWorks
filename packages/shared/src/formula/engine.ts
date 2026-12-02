@@ -161,6 +161,8 @@ export interface EvalContext {
   colIdByName(name: string): string | null;
   children(rowId: string): string[];
   parent(rowId: string): string | null;
+  /** Rows sharing this row's parent (top-level rows are siblings of each other), excluding the row itself. */
+  siblings(rowId: string): string[];
   valueById(rowId: string, columnId: string): Scalar | FErr;
   today: string;
   xref(name: string): Val;
@@ -178,6 +180,12 @@ const FUNCTIONS = new Set([
   'NETDAYS', 'TODAY', 'DATE', 'LEN', 'UPPER', 'LOWER', 'HASCHILDREN',
   'INDEX', 'MATCH', 'VLOOKUP', 'COLLECT', 'COUNTIF', 'COUNTIFS', 'SUMIF', 'SUMIFS',
   'AVERAGEIF', 'AVERAGEIFS', 'JOIN', 'SUBSTITUTE',
+  'ISEVEN', 'ISODD', 'ISNUMBER', 'ISTEXT', 'ISDATE', 'ISBOOLEAN', 'CONTAINS', 'HAS', 'COUNTM', 'VALUE',
+  'DAY', 'MONTH', 'YEAR', 'WEEKDAY', 'WEEKNUMBER', 'YEARDAY', 'DATEONLY', 'NETWORKDAYS', 'WORKDAY',
+  'LEFT', 'RIGHT', 'MID', 'FIND', 'SEARCH', 'PROPER', 'TRIM', 'CLEAN', 'CHAR', 'CODE', 'CONCATENATE', 'REPLACE', 'EXACT',
+  'ROUNDUP', 'ROUNDDOWN', 'MOD', 'SQRT', 'POWER', 'LN', 'LOG', 'EXP', 'SIGN', 'CEILING', 'FLOOR',
+  'MEDIAN', 'STDEV', 'STDEVP', 'PRODUCT', 'LARGE', 'SMALL', 'COUNTA',
+  'ANCESTORS', 'SIBLINGS', 'DESCENDANTS',
 ]);
 export const SUPPORTED_FUNCTIONS = [...FUNCTIONS].sort();
 
@@ -313,6 +321,32 @@ function call(name: string, argNodes: Node[], ctx: EvalContext): Val {
       if (!arity(1, 1)) return new FErr('#ERROR');
       return isErr(evaluate(argNodes[0], ctx));
     }
+    case 'ANCESTORS':
+    case 'SIBLINGS':
+    case 'DESCENDANTS': {
+      if (!arity(0, 1)) return new FErr('#ERROR');
+      let colId = ctx.columnId;
+      if (argNodes.length === 1) {
+        const a = argNodes[0];
+        if (a.k !== 'ref') return new FErr('#ERROR');
+        const id = ctx.colIdByName(a.name);
+        if (!id) return new FErr('#REF');
+        colId = id;
+      }
+      const ids: string[] = [];
+      if (name === 'SIBLINGS') ids.push(...ctx.siblings(ctx.rowId));
+      else if (name === 'ANCESTORS') {
+        for (let p = ctx.parent(ctx.rowId); p && ids.length < 1000; p = ctx.parent(p)) ids.push(p);
+      } else {
+        const stack = [...ctx.children(ctx.rowId)].reverse();
+        while (stack.length && ids.length < 100_000) {
+          const id = stack.pop()!;
+          ids.push(id);
+          stack.push(...[...ctx.children(id)].reverse());
+        }
+      }
+      return { range: ids.map((id) => ctx.valueById(id, colId)) };
+    }
     case 'CHILDREN':
     case 'PARENT': {
       if (!arity(0, 1)) return new FErr('#ERROR');
@@ -367,7 +401,7 @@ function call(name: string, argNodes: Node[], ctx: EvalContext): Val {
       if (isErr(r)) return r;
       const mt = raw.length > 2 ? intArg(raw[2]) : 0;
       if (isErr(mt)) return mt;
-      const idx = lookupIndex(s, isRange(r) ? r.range : [r], mt);
+      const idx = mt === 0 ? exactIndex(s, isRange(r) ? r.range : [r], 1) : lookupIndex(s, isRange(r) ? r.range : [r], mt);
       return idx < 0 ? new FErr('#NO MATCH') : idx + 1;
     }
     case 'VLOOKUP': {
@@ -387,10 +421,121 @@ function call(name: string, argNodes: Node[], ctx: EvalContext): Val {
         if (isErr(m)) return m;
         approx = toBool(m);
       }
-      const firstCol: (Scalar | FErr)[] = [];
-      for (let i = 0; i + cols <= table.range.length; i += cols) firstCol.push(table.range[i]);
-      const idx = lookupIndex(s, firstCol, approx ? 1 : 0);
+      let idx: number;
+      if (approx) {
+        const firstCol: (Scalar | FErr)[] = [];
+        for (let i = 0; i + cols <= table.range.length; i += cols) firstCol.push(table.range[i]);
+        idx = lookupIndex(s, firstCol, 1);
+      } else idx = exactIndex(s, table.range, cols);
       return idx < 0 ? new FErr('#NO MATCH') : (table.range[idx * cols + (ci - 1)] ?? null);
+    }
+    case 'CONTAINS': {
+      if (!arity(2, 99)) return new FErr('#ERROR');
+      const needles = flatten([raw[0]]);
+      if (isErr(needles)) return needles;
+      const hay = flatten(raw.slice(1));
+      if (isErr(hay)) return hay;
+      const texts = hay.map((x) => toText(x).toLowerCase());
+      return needles.some((n) => !isBlank(n) && texts.some((t) => t.includes(toText(n).toLowerCase())));
+    }
+    case 'HAS': {
+      if (!arity(2, 2)) return new FErr('#ERROR');
+      const items = flatten([raw[0]]);
+      if (isErr(items)) return items;
+      const want = scalar(raw[1]);
+      if (isErr(want)) return want;
+      const w = toText(want).trim().toLowerCase();
+      return items.some((x) => splitItems(x).some((i) => i.toLowerCase() === w) || (!isBlank(x) && toText(x).trim().toLowerCase() === w));
+    }
+    case 'COUNTM': {
+      const v = flatten(raw);
+      if (isErr(v)) return v;
+      return v.reduce<number>((n, x) => n + splitItems(x).length, 0);
+    }
+    case 'COUNTA': {
+      const v = flatten(raw);
+      if (isErr(v)) return v;
+      return v.filter((x) => !isBlank(x)).length;
+    }
+    case 'MEDIAN': {
+      const v = flatten(raw);
+      if (isErr(v)) return v;
+      const nums = numbersOf(v).sort((a, b) => a - b);
+      if (!nums.length) return new FErr('#VALUE');
+      const m = nums.length >> 1;
+      return nums.length % 2 ? nums[m] : (nums[m - 1] + nums[m]) / 2;
+    }
+    case 'STDEV':
+    case 'STDEVP': {
+      const v = flatten(raw);
+      if (isErr(v)) return v;
+      const nums = numbersOf(v);
+      const dof = name === 'STDEV' ? nums.length - 1 : nums.length;
+      if (dof < 1) return new FErr('#DIV/0');
+      const mean = nums.reduce((s, n) => s + n, 0) / nums.length;
+      return Math.sqrt(nums.reduce((s, n) => s + (n - mean) ** 2, 0) / dof);
+    }
+    case 'PRODUCT': {
+      const v = flatten(raw);
+      if (isErr(v)) return v;
+      const nums = numbersOf(v);
+      return nums.length ? nums.reduce((p, n) => p * n, 1) : 0;
+    }
+    case 'LARGE':
+    case 'SMALL': {
+      if (!arity(2, 2)) return new FErr('#ERROR');
+      const v = flatten([raw[0]]);
+      if (isErr(v)) return v;
+      const k = intArg(raw[1]);
+      if (isErr(k)) return k;
+      const nums = numbersOf(v).sort((a, b) => (name === 'LARGE' ? b - a : a - b));
+      return k < 1 || k > nums.length ? new FErr('#VALUE') : nums[k - 1];
+    }
+    case 'NETWORKDAYS':
+    case 'WORKDAY': {
+      if (!arity(2, 3)) return new FErr('#ERROR');
+      const start = scalar(raw[0]);
+      const second = scalar(raw[1]);
+      if (isErr(start)) return start;
+      if (isErr(second)) return second;
+      const s = dateArg(start);
+      if (s === null) return null;
+      if (isErr(s)) return s;
+      const holidays = new Set<number>();
+      if (raw.length > 2) {
+        const h = flatten([raw[2]]);
+        if (isErr(h)) return h;
+        for (const x of h) {
+          const d = dateArg(x);
+          if (typeof d === 'string') holidays.add(dateToDays(d));
+        }
+      }
+      const isWork = (day: number) => {
+        const dow = ((day + 4) % 7 + 7) % 7;
+        return dow !== 0 && dow !== 6 && !holidays.has(day);
+      };
+      const from = dateToDays(s);
+      if (name === 'NETWORKDAYS') {
+        const e = dateArg(second);
+        if (e === null) return null;
+        if (isErr(e)) return e;
+        const to = dateToDays(e);
+        if (Math.abs(to - from) > 200_000) return new FErr('#VALUE');
+        let n = 0;
+        for (let d = Math.min(from, to); d <= Math.max(from, to); d++) if (isWork(d)) n++;
+        return to >= from ? n : -n;
+      }
+      const steps = toNumber(second);
+      if (isErr(steps)) return steps;
+      const dir = steps < 0 ? -1 : 1;
+      let left = Math.abs(Math.trunc(steps));
+      if (left > 100_000) return new FErr('#VALUE');
+      let day = from;
+      while (left > 0) {
+        day += dir;
+        if (isWork(day)) left--;
+      }
+      return daysToDate(day);
     }
     case 'JOIN': {
       if (!arity(1, 2)) return new FErr('#ERROR');
@@ -473,7 +618,7 @@ function call(name: string, argNodes: Node[], ctx: EvalContext): Val {
   for (const a of raw) {
     const s = scalar(a);
     if (isErr(s)) {
-      if (name === 'ISBLANK') return false;
+      if (ERROR_TOLERANT.has(name)) return false;
       return s;
     }
     args.push(s);
@@ -524,6 +669,182 @@ function call(name: string, argNodes: Node[], ctx: EvalContext): Val {
       return args.length === 1 ? toText(args[0]).toUpperCase() : new FErr('#ERROR');
     case 'LOWER':
       return args.length === 1 ? toText(args[0]).toLowerCase() : new FErr('#ERROR');
+    case 'ISNUMBER':
+      return args.length === 1 ? typeof args[0] !== 'boolean' && !isBlank(args[0]) && !isDate(args[0]) && numericLike(args[0]) : new FErr('#ERROR');
+    case 'ISTEXT':
+      return args.length === 1 ? typeof args[0] === 'string' && args[0].trim() !== '' && !numericLike(args[0]) && !isDate(args[0]) : new FErr('#ERROR');
+    case 'ISDATE':
+      return args.length === 1 ? isDate(args[0]) : new FErr('#ERROR');
+    case 'ISBOOLEAN':
+      return args.length === 1 ? typeof args[0] === 'boolean' : new FErr('#ERROR');
+    case 'ISEVEN':
+    case 'ISODD': {
+      if (args.length !== 1) return new FErr('#ERROR');
+      const n = toNumber(args[0]);
+      if (isErr(n)) return n;
+      const odd = Math.abs(Math.trunc(n)) % 2 === 1;
+      return name === 'ISODD' ? odd : !odd;
+    }
+    case 'VALUE': {
+      if (args.length !== 1) return new FErr('#ERROR');
+      return parseValue(args[0]);
+    }
+    case 'DAY':
+    case 'MONTH':
+    case 'YEAR':
+    case 'WEEKDAY':
+    case 'WEEKNUMBER':
+    case 'YEARDAY':
+    case 'DATEONLY': {
+      if (name === 'WEEKDAY' ? !arity(1, 2) : args.length !== 1) return new FErr('#ERROR');
+      const d = dateArg(args[0]);
+      if (d === null) return null;
+      if (isErr(d)) return d;
+      const days = dateToDays(d);
+      const jan1 = dateToDays(`${d.slice(0, 4)}-01-01`);
+      const dow = ((days + 4) % 7 + 7) % 7; // 0 = Sunday
+      switch (name) {
+        case 'DAY':
+          return +d.slice(8, 10);
+        case 'MONTH':
+          return +d.slice(5, 7);
+        case 'YEAR':
+          return +d.slice(0, 4);
+        case 'YEARDAY':
+          return days - jan1 + 1;
+        case 'WEEKNUMBER':
+          return Math.floor((days - jan1 + (((jan1 + 4) % 7) + 7) % 7) / 7) + 1;
+        case 'DATEONLY':
+          return d;
+        default: {
+          const type = args.length > 1 ? toNumber(args[1]) : 1;
+          if (isErr(type)) return type;
+          if (type === 1) return dow + 1;
+          if (type === 2) return ((dow + 6) % 7) + 1;
+          if (type === 3) return (dow + 6) % 7;
+          return new FErr('#VALUE');
+        }
+      }
+    }
+    case 'LEFT':
+    case 'RIGHT': {
+      if (!arity(1, 2)) return new FErr('#ERROR');
+      const t = toText(args[0]);
+      const n = args.length > 1 ? toNumber(args[1]) : 1;
+      if (isErr(n)) return n;
+      if (n < 0) return new FErr('#VALUE');
+      const k = Math.trunc(n);
+      return name === 'LEFT' ? t.slice(0, k) : k === 0 ? '' : t.slice(-k);
+    }
+    case 'MID': {
+      if (args.length !== 3) return new FErr('#ERROR');
+      const start = toNumber(args[1]);
+      const len = toNumber(args[2]);
+      if (isErr(start)) return start;
+      if (isErr(len)) return len;
+      if (start < 1 || len < 0) return new FErr('#VALUE');
+      return toText(args[0]).substr(Math.trunc(start) - 1, Math.trunc(len));
+    }
+    case 'FIND':
+    case 'SEARCH': {
+      if (!arity(2, 3)) return new FErr('#ERROR');
+      const needle = toText(args[0]);
+      const text = toText(args[1]);
+      const from = args.length > 2 ? toNumber(args[2]) : 1;
+      if (isErr(from)) return from;
+      if (from < 1 || from > text.length + 1) return new FErr('#VALUE');
+      const offset = Math.trunc(from) - 1;
+      if (name === 'FIND') return text.indexOf(needle, offset) + 1;
+      if (/[*?]/.test(needle)) {
+        const re = new RegExp(wildcardRegExp(needle).source.slice(1, -1), 'i');
+        const m = re.exec(text.slice(offset));
+        return m ? offset + m.index + 1 : 0;
+      }
+      return text.toLowerCase().indexOf(needle.toLowerCase(), offset) + 1;
+    }
+    case 'PROPER':
+      return args.length === 1
+        ? toText(args[0]).replace(/\p{L}+/gu, (w) => w[0].toUpperCase() + w.slice(1).toLowerCase())
+        : new FErr('#ERROR');
+    case 'TRIM':
+      return args.length === 1 ? toText(args[0]).trim().replace(/ {2,}/g, ' ') : new FErr('#ERROR');
+    case 'CLEAN':
+      // eslint-disable-next-line no-control-regex
+      return args.length === 1 ? toText(args[0]).replace(/[\x00-\x1f]/g, '') : new FErr('#ERROR');
+    case 'CHAR': {
+      if (args.length !== 1) return new FErr('#ERROR');
+      const n = toNumber(args[0]);
+      if (isErr(n)) return n;
+      return n < 1 || n > 255 ? new FErr('#VALUE') : String.fromCharCode(Math.trunc(n));
+    }
+    case 'CODE': {
+      if (args.length !== 1) return new FErr('#ERROR');
+      const t = toText(args[0]);
+      return t === '' ? new FErr('#VALUE') : t.charCodeAt(0);
+    }
+    case 'CONCATENATE':
+      return args.length ? args.map(toText).join('') : new FErr('#ERROR');
+    case 'EXACT':
+      return args.length === 2 ? toText(args[0]) === toText(args[1]) : new FErr('#ERROR');
+    case 'REPLACE': {
+      if (args.length !== 4) return new FErr('#ERROR');
+      const start = toNumber(args[1]);
+      const len = toNumber(args[2]);
+      if (isErr(start)) return start;
+      if (isErr(len)) return len;
+      if (start < 1 || len < 0) return new FErr('#VALUE');
+      const t = toText(args[0]);
+      const at = Math.trunc(start) - 1;
+      return t.slice(0, at) + toText(args[3]) + t.slice(at + Math.trunc(len));
+    }
+    case 'ROUNDUP':
+    case 'ROUNDDOWN': {
+      if (!arity(1, 2)) return new FErr('#ERROR');
+      const n = toNumber(args[0]);
+      if (isErr(n)) return n;
+      const d = args.length > 1 ? toNumber(args[1]) : 0;
+      if (isErr(d)) return d;
+      const f = Math.pow(10, Math.trunc(d));
+      const scaled = parseFloat((Math.abs(n) * f).toPrecision(15));
+      const x = (Math.sign(n) * (name === 'ROUNDUP' ? Math.ceil(scaled) : Math.floor(scaled))) / f;
+      return Object.is(x, -0) ? 0 : x;
+    }
+    case 'MOD':
+    case 'POWER':
+    case 'LOG':
+    case 'CEILING':
+    case 'FLOOR': {
+      if (!arity(name === 'LOG' || name === 'CEILING' || name === 'FLOOR' ? 1 : 2, 2)) return new FErr('#ERROR');
+      const a = toNumber(args[0]);
+      if (isErr(a)) return a;
+      const defaults: Record<string, number> = { LOG: 10, CEILING: 1, FLOOR: 1 };
+      const b = args.length > 1 ? toNumber(args[1]) : defaults[name];
+      if (isErr(b)) return b;
+      switch (name) {
+        case 'MOD':
+          return b === 0 ? new FErr('#DIV/0') : a - b * Math.floor(a / b);
+        case 'POWER':
+          return Math.pow(a, b);
+        case 'LOG':
+          return a <= 0 || b <= 0 || b === 1 ? new FErr('#VALUE') : Math.log(a) / Math.log(b);
+        default: {
+          if (b === 0) return 0;
+          const q = parseFloat((a / b).toPrecision(15));
+          return (name === 'CEILING' ? Math.ceil(q) : Math.floor(q)) * b;
+        }
+      }
+    }
+    case 'SQRT':
+    case 'LN':
+    case 'EXP':
+    case 'SIGN': {
+      if (args.length !== 1) return new FErr('#ERROR');
+      const n = toNumber(args[0]);
+      if (isErr(n)) return n;
+      if (name === 'SQRT') return n < 0 ? new FErr('#VALUE') : Math.sqrt(n);
+      if (name === 'LN') return n <= 0 ? new FErr('#VALUE') : Math.log(n);
+      return name === 'EXP' ? Math.exp(n) : Math.sign(n);
+    }
     case 'SUBSTITUTE': {
       if (args.length < 3 || args.length > 4) return new FErr('#ERROR');
       const text = toText(args[0]);
@@ -544,7 +865,10 @@ function call(name: string, argNodes: Node[], ctx: EvalContext): Val {
   return new FErr('#NAME?');
 }
 
-type Matcher = (v: Scalar | FErr) => boolean;
+type Matcher = ((v: Scalar | FErr) => boolean) & {
+  /** Set when the criterion is a plain equality (no wildcard / @cell), so an index can narrow the scan. */
+  eq?: Scalar;
+};
 
 const hasCellNode = (n: Node): boolean => {
   let found = false;
@@ -553,6 +877,87 @@ const hasCellNode = (n: Node): boolean => {
   });
   return found;
 };
+
+const ERROR_TOLERANT = new Set(['ISBLANK', 'ISNUMBER', 'ISTEXT', 'ISDATE', 'ISBOOLEAN']);
+
+/** Items of a multi-value (multi-select / contact list) cell. */
+function splitItems(v: Scalar | FErr): string[] {
+  if (isErr(v) || isBlank(v)) return [];
+  return toText(v).split(',').map((s) => s.trim()).filter(Boolean);
+}
+
+/** ISO date from a date value (or ISO datetime / m/d/yyyy text); null for blank, #VALUE otherwise. */
+function dateArg(v: Scalar | FErr): string | null | FErr {
+  if (isErr(v)) return v;
+  if (isBlank(v)) return null;
+  if (typeof v !== 'string') return new FErr('#VALUE');
+  const t = v.trim();
+  if (DATE_RE.test(t)) return t;
+  if (/^\d{4}-\d{2}-\d{2}T/.test(t)) return t.slice(0, 10);
+  const us = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(t);
+  if (us && +us[1] >= 1 && +us[1] <= 12 && +us[2] >= 1 && +us[2] <= 31) {
+    return `${us[3]}-${us[1].padStart(2, '0')}-${us[2].padStart(2, '0')}`;
+  }
+  return new FErr('#VALUE');
+}
+
+/** VALUE(): text -> number (currency, thousands separators, percent, parentheses negatives) or date. */
+function parseValue(v: Scalar): Scalar | FErr {
+  if (typeof v === 'number') return v;
+  if (typeof v === 'boolean') return v ? 1 : 0;
+  if (v === null || v === '') return null;
+  if (typeof v !== 'string') return new FErr('#VALUE');
+  const t = v.trim();
+  const d = dateArg(t);
+  if (typeof d === 'string') return d;
+  let s = t.replace(/^\(([^()]*)\)$/, '-$1').replace(/^([-+]?)\$/, '$1').replace(/,/g, '');
+  let pct = false;
+  if (s.endsWith('%')) {
+    pct = true;
+    s = s.slice(0, -1);
+  }
+  if (s.trim() === '' || !Number.isFinite(Number(s))) return new FErr('#VALUE');
+  return pct ? Number(s) / 100 : Number(s);
+}
+
+/** Normalised equality key matching compare() === 0 (case-insensitive text, numeric-like text equals numbers). */
+function keyOf(x: Scalar): string {
+  if (isBlank(x)) return '\0';
+  return typeof x !== 'boolean' && numericLike(x) ? 'n' + Number(x) : 't' + toText(x).toLowerCase();
+}
+
+type KeyIndex = Map<string, number[]>;
+const indexCache = new WeakMap<object, Map<number, KeyIndex>>();
+const INDEX_MIN_ROWS = 32;
+
+/** Positions (row numbers) per equality key of a column (every `stride`th value), built once per array. */
+function indexFor(list: (Scalar | FErr)[], stride: number): { index: KeyIndex; fresh: boolean } {
+  let byStride = indexCache.get(list);
+  if (!byStride) indexCache.set(list, (byStride = new Map()));
+  const hit = byStride.get(stride);
+  if (hit) return { index: hit, fresh: false };
+  const index: KeyIndex = new Map();
+  for (let i = 0, row = 0; i < list.length; i += stride, row++) {
+    const x = list[i];
+    if (isErr(x)) continue;
+    const k = keyOf(x);
+    const at = index.get(k);
+    if (at) at.push(row);
+    else index.set(k, [row]);
+  }
+  byStride.set(stride, index);
+  return { index, fresh: true };
+}
+
+/** Row number of the first exact match, using a cached hash index on larger lists. */
+function exactIndex(search: Scalar, list: (Scalar | FErr)[], stride: number): number {
+  if (list.length / stride < INDEX_MIN_ROWS) {
+    const col: (Scalar | FErr)[] = [];
+    for (let i = 0; i + stride <= list.length; i += stride) col.push(list[i]);
+    return lookupIndex(search, col, 0);
+  }
+  return indexFor(list, stride).index.get(keyOf(search))?.[0] ?? -1;
+}
 
 function intArg(v: Val): number | FErr {
   const s = scalar(v);
@@ -590,11 +995,13 @@ function matcherFromValue(c: Scalar): Matcher {
   }
   if (op === '=' || op === '<>') {
     const wild = typeof operand === 'string' && /[*?]/.test(operand) ? wildcardRegExp(operand) : null;
-    return (v) => {
+    const m: Matcher = (v) => {
       if (isErr(v)) return false;
       const eq = wild ? wild.test(toText(v)) : !isBlank(v) && compare(v, operand) === 0;
       return op === '=' ? eq : !eq;
     };
+    if (op === '=' && !wild) m.eq = operand;
+    return m;
   }
   const target = operand;
   return (v) => {
@@ -677,10 +1084,19 @@ function conditional(name: string, argNodes: Node[], ctx: EvalContext): Val {
     if (t.length !== len) return bad;
     targetVals = t;
   }
-  if (!ctx.spend(len * tests.length)) return new FErr('#LIMIT');
+  let positions: number[] | null = null;
+  const driver = len >= INDEX_MIN_ROWS ? tests.find((t) => t.match.eq !== undefined) : undefined;
+  if (driver) {
+    const { index, fresh } = indexFor(driver.rng, 1);
+    if (fresh && !ctx.spend(len)) return new FErr('#LIMIT');
+    positions = index.get(keyOf(driver.match.eq as Scalar)) ?? [];
+  }
+  const scanned = positions ? positions.length : len;
+  if (!ctx.spend(scanned * tests.length)) return new FErr('#LIMIT');
   const hits: (Scalar | FErr)[] = [];
   let count = 0;
-  for (let i = 0; i < len; i++) {
+  for (let p = 0; p < scanned; p++) {
+    const i = positions ? positions[p] : p;
     if (!tests.every((t) => t.match(t.rng[i]))) continue;
     count++;
     if (targetVals) hits.push(targetVals[i]);
@@ -770,6 +1186,17 @@ export function createEvaluator(columns: EngineColumn[], rows: EngineRow[], opti
     }
   }
   const parsed = new Map<string, Node | FErr>();
+  const rootIds = rows.filter((r) => !r.parentId || !rowById.has(r.parentId)).map((r) => r.id);
+  const rangeCache = new Map<string, Range>();
+  const plainColumn = new Map<string, boolean>();
+  const isPlainColumn = (c: EngineColumn): boolean => {
+    let plain = plainColumn.get(c.id);
+    if (plain === undefined) {
+      plain = c.type !== 'formula' && !rows.some((r) => typeof r.cells[c.id] === 'string' && (r.cells[c.id] as string).startsWith('='));
+      plainColumn.set(c.id, plain);
+    }
+    return plain;
+  };
   const memo = new Map<string, Scalar | FErr>();
   const xrefCache = new Map<string, Val>();
 
@@ -864,14 +1291,25 @@ export function createEvaluator(columns: EngineColumn[], rows: EngineRow[], opti
       const p = rowById.get(rid)?.parentId ?? null;
       return p && rowById.has(p) ? p : null;
     },
+    siblings: (rid) => {
+      const p = rowById.get(rid)?.parentId ?? null;
+      const list = p && rowById.has(p) ? (childrenOf.get(p) ?? []) : rootIds;
+      return list.filter((id) => id !== rid);
+    },
     valueById,
     xref: resolveXRef,
     colRange: (from, to) => {
       const span = columnSpan(from, to);
       if (!span) return new FErr('#REF');
+      const cacheKey = span.map((c) => c.id).join('\u0000');
+      const cached = rangeCache.get(cacheKey);
+      if (cached) return cached;
       const out: (Scalar | FErr)[] = [];
       for (const r of rows) for (const c of span) out.push(valueById(r.id, c.id));
-      return { range: out, cols: span.length };
+      const range: Range = { range: out, cols: span.length };
+      // Only ranges of plain values are shared: formula cells may see a different cycle state per caller.
+      if (span.every(isPlainColumn)) rangeCache.set(cacheKey, range);
+      return range;
     },
     rowRange: (rid, from, to) => {
       const span = columnSpan(from, to);
