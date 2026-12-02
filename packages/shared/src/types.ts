@@ -113,7 +113,7 @@ export interface SheetPayload {
 
 export interface Share {
   id: string;
-  scope: 'workspace' | 'sheet';
+  scope: 'workspace' | 'sheet' | 'report' | 'dashboard';
   workspaceId: string | null;
   sheetId: string | null;
   email: string;

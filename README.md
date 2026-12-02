@@ -338,6 +338,23 @@ Gaps: automations are not triggered by imported rows; xlsx import loads the work
 **Notifications.** The bell in the header shows an unread count, the list, *mark read / all read* and per-type preferences (in-app and email). Types: `@name@company.com` mentions in comments, contact-cell assignment, completed update requests, shares, and automation alerts/failures. A notification is only created or listed for someone who can still open the sheet. Email goes through the `EmailSender` interface (`console`, `graph` or `smtp`); shares and automation alerts already send their own email, so those types are in-app only. Code: `services/notifications.ts`, `routes/notifications.ts`, migration `006_notifications.sql`.
 
 Limits: events are emitted just before the surrounding transaction commits (the short coalescing window and a re-verify step for assignments absorb this); two tabs of the same user do not sync with each other (a user's own events are skipped); the built-in SMTP client sends one message per connection and never sends credentials over plaintext.
+## Reports and dashboards
+
+Sizing context: the Smartsheet source held 37 reports and 2 dashboards, so both are built to be few, shared and long-lived rather than per-user.
+
+**Reports** (`/reports`, nav bar): a saved report pulls rows from several sheets (or a whole workspace) into one table.
+- **Sources:** pick sheets and/or workspaces; a workspace source also covers sheets added later.
+- **Columns by name:** each report column is matched to a sheet column by name (case-insensitive) or alias; virtual *Sheet* and *Workspace* columns are available. Sheets without a match show blanks.
+- **Query:** filter (same engine and dialog as sheet filters), up to 3 sort keys, up to 2 group keys, per-column summaries (sum, avg, count, distinct, ...), conditional formatting rules (same model as sheets).
+- **Write-back:** double-click a cell to edit the source sheet. It requires edit access to that sheet, is rejected for formula columns and rows locked to non-admins, is audited (`report.writeback`) and fires the sheet's automations. Each row links to its source row (`/sheets/:id?row=:rowId`).
+- **Export:** `GET /api/reports/:id/export?format=csv` (UTF-8, adds a "Source sheet" column). XLSX export belongs to the Excel import/export work.
+- **Builder:** sources, columns, filter, sort/group, summaries, formatting, with a debounced live preview.
+
+**Dashboards** (`/dashboards`): a 12-column grid with drag-and-resize in edit mode. Widgets: chart (column, bar, line, pie, donut; hand-written SVG, no chart dependency), metric, report, sheet, rich text (small markdown subset rendered without HTML injection), image (URL or upload up to about 500 KB; SVG refused), shortcuts and title. Charts and metrics aggregate a sheet or a report (count, sum, average, min, max, distinct, checked; date bucketing; series splitting).
+
+**Permissions.** Reports and dashboards live in a workspace and have their own shares (`asset_shares`) plus inherited workspace shares; external users must have an expiring share. Data is always computed with the *viewer's* sheet access: rows from sheets the viewer cannot open are omitted without revealing names or counts, and a dashboard share never grants access to its source sheets. A chart whose sheet the viewer cannot read shows "No access to this data source". Authors can only reference sheets and reports they can see.
+
+**API:** `GET/POST /api/reports`, `GET /api/reports/source-catalog`, `POST /api/reports/preview`, `GET/PATCH/DELETE /api/reports/:id`, `GET /api/reports/:id/data`, `GET /api/reports/:id/export`, `PATCH /api/reports/:id/rows/:rowId`; the same shape under `/api/dashboards` (`/data` returns data per widget id, `/preview` evaluates an unsaved definition); `/api/{reports|dashboards}/:id/shares`. **Code:** `packages/shared/src/{aggregate,reports,dashboard}.ts`, `apps/api/src/services/{assets,reports,dashboards}.ts`, routes `reports.ts`, `dashboards.ts`, `assetShares.ts`, migration `008_reports.sql`, web `pages/{AssetList,ReportPage,ReportBuilder,DashboardPage}.tsx`.
 
 ---
 

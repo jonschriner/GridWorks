@@ -290,6 +290,19 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
   };
   const stepFind = (dir: 1 | -1) => goToMatch(stepMatch(matches.length, findIndex, dir));
 
+  // Deep link from reports/dashboards: /sheets/:id?row=:rowId selects and reveals that row once data is loaded.
+  const deepLinked = useRef<string | null>(null);
+  useEffect(() => {
+    const rowId = new URLSearchParams(window.location.search).get('row');
+    if (!data || !rowId || deepLinked.current === `${sheetId}:${rowId}`) return;
+    const target = data.rows.find((r) => r.id === rowId);
+    if (!target) return;
+    deepLinked.current = `${sheetId}:${rowId}`;
+    setView('grid');
+    setSelected({ rowId, colId: (data.columns.find((c) => c.isPrimary) ?? data.columns[0]).id });
+    setRevealToken((n) => n + 1);
+  }, [data, sheetId]);
+
   useEffect(() => {
     if (view !== 'grid') return;
     const h = (e: KeyboardEvent) => {

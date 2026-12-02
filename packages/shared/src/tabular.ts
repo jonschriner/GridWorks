@@ -366,6 +366,8 @@ export function toExcelFormula(formula: string, letters: ReadonlyMap<string, str
         if (!fn) throw new Error('unsupported function');
         return `${fn}(${n.args.map(emit).join(',')})`;
       }
+      default:
+        throw new Error('unsupported expression');
     }
   };
   try {

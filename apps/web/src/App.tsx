@@ -6,7 +6,11 @@ import { NotificationBell } from './components/NotificationBell';
 import { UserSwitcher } from './components/UserSwitcher';
 import { loadRuntimeConfig, PRODUCT_NAME, type RuntimeConfig } from './config';
 import { FormPage } from './pages/FormPage';
+import { AssetList } from './pages/AssetList';
+import { DashboardPage } from './pages/DashboardPage';
 import { Home } from './pages/Home';
+import { ReportBuilder } from './pages/ReportBuilder';
+import { ReportPage } from './pages/ReportPage';
 import { SheetPage } from './pages/SheetPage';
 import { UpdateRequestPage } from './pages/UpdateRequestPage';
 import { Link, usePath } from './router';
@@ -52,6 +56,8 @@ function AuthedApp({ path }: { path: string }) {
   if (!cfg || !auth) return <div className="loading">Loading…</div>;
 
   const sheetId = /^\/sheets\/([^/]+)/.exec(path)?.[1];
+  const reportM = /^\/reports\/([^/]+)(\/edit)?\/?$/.exec(path);
+  const dashM = /^\/dashboards\/([^/]+)\/?$/.exec(path);
 
   return (
     <div className="app">
@@ -59,6 +65,11 @@ function AuthedApp({ path }: { path: string }) {
         <Link to="/" className="logo">
           ▦ {PRODUCT_NAME}
         </Link>
+        <nav className="topnav">
+          <Link to="/">Sheets</Link>
+          <Link to="/reports">Reports</Link>
+          <Link to="/dashboards">Dashboards</Link>
+        </nav>
         <span className="spacer" />
         {auth.mode === 'dev' && devUser && (
           <UserSwitcher
@@ -100,6 +111,18 @@ function AuthedApp({ path }: { path: string }) {
           <div className="loading">Signing in…</div>
         ) : sheetId ? (
           <SheetPage key={sheetId} sheetId={sheetId} me={me} internalDomains={cfg.internalDomains} />
+        ) : path === '/reports' ? (
+          <AssetList type="report" me={me} />
+        ) : path === '/reports/new' ? (
+          <ReportBuilder initial={null} />
+        ) : reportM ? (
+          <ReportPage key={reportM[1]} id={reportM[1]} me={me} internalDomains={cfg.internalDomains} edit={!!reportM[2]} />
+        ) : path === '/dashboards' ? (
+          <AssetList type="dashboard" me={me} />
+        ) : path === '/dashboards/new' ? (
+          <DashboardPage creating me={me} internalDomains={cfg.internalDomains} />
+        ) : dashM ? (
+          <DashboardPage key={dashM[1]} id={dashM[1]} me={me} internalDomains={cfg.internalDomains} />
         ) : (
           <Home me={me} internalDomains={cfg.internalDomains} />
         )}

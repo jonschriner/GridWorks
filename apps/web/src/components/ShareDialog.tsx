@@ -4,7 +4,7 @@ import { api } from '../api';
 import { ErrorNote, Modal } from './Modal';
 
 interface Props {
-  scope: 'sheet' | 'workspace';
+  scope: 'sheet' | 'workspace' | 'report' | 'dashboard';
   id: string;
   name: string;
   myRole: Role | null;
