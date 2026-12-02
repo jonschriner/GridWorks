@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   DEFAULT_FORM_SETTINGS, FORM_LIMITS, formKindForColumn, formKindMatchesColumn, formLogicOrder, isFormInput, validFormValue,
   type Column, type FormCondition, type FormDraft, type FormElement, type FormInput, type FormOperator, type FormRule, type FormValue,
@@ -27,9 +28,82 @@ type Failure = 'capture_missing_parts' | 'malformed_clause' | 'unsupported_opera
   'target_not_captured' | 'target_layout_identity_missing' | 'target_layout_ambiguous' | 'target_label_ambiguous' |
   'target_unmapped' | 'target_list_ambiguous' | 'cycle' | 'rule_limit';
 type CountsByReason = Partial<Record<Failure, number>>;
-type CapturedField = { id: string; label: string; element?: FormElement; layout?: 'Heading' | 'Divider' | 'File Upload' };
+type CapturedField = { id: string; label: string; element?: FormElement; layout?: 'Heading' | 'Divider' | 'File Upload'; uid?: string; layoutId?: string };
 type RawCondition = { label: string; operator: FormOperator; operand?: string };
 type ParsedClause = { conditions: RawCondition[]; match: 'all' | 'any'; action: 'show' | 'hide'; targets: string };
+
+export interface ConvertOptions {
+  /** Maps a Smartsheet column id from an enriched capture to the id of the imported GridWorks column. */
+  columnId?: (sourceColumnId: string) => string | undefined;
+  /** Returns the email for a contact display name only when it identifies exactly one person. */
+  contactEmail?: (name: string) => string | undefined;
+}
+
+// Identities written by the extractor's enrichment: { uid, layout_id, column_id, ... } or { candidates: [...] }.
+type Ref = { identity?: Record<string, unknown>; candidates?: Record<string, unknown>[] };
+type StructuredClause = { action: string; conditions: { label: string; source?: Ref }[]; targets: (Ref & { label?: string })[]; targetError?: boolean; splitAmbiguous: boolean };
+
+const IMPORTER_NAMESPACE = '6f1d2c1e-5b1a-4c55-9a53-0d6a6e0c9a11';
+/** UUIDv5 the migration importer (gridworks_import.py) assigns to a column of a source sheet. */
+export function importerColumnId(sourceSheetId: string, sourceColumnId: string): string {
+  const hash = createHash('sha1').update(Buffer.from(IMPORTER_NAMESPACE.replace(/-/g, ''), 'hex')).update(`column:${sourceSheetId}:${sourceColumnId}`).digest();
+  hash[6] = (hash[6] & 0x0f) | 0x50;
+  hash[8] = (hash[8] & 0x3f) | 0x80;
+  const hex = hash.subarray(0, 16).toString('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+const idText = (v: unknown) => typeof v === 'string' || typeof v === 'number' ? String(v) : undefined;
+function toRef(v: unknown): Ref | undefined {
+  const o = asObject(v);
+  if (!o) return undefined;
+  const identity = asObject(o.identity);
+  if (identity) return { identity };
+  const candidates = list(o.candidates).map(asObject).filter((c): c is Record<string, unknown> => !!c);
+  return candidates.length ? { candidates } : undefined;
+}
+
+// The enriched structure parallels parseRules(parts); anything that does not line up is ignored in favour of labels.
+function structuredFor(record: unknown, clauses: (ParsedClause | Failure)[]): (StructuredClause | undefined)[] {
+  const raw = list(asObject(record)?.structured).map(asObject);
+  if (raw.length !== clauses.length) return [];
+  return clauses.map((clause, i) => {
+    const s = raw[i];
+    if (typeof clause === 'string' || !s || s.error) return undefined;
+    const conditions = list(s.conditions).map(asObject);
+    if (s.action !== clause.action || conditions.length !== clause.conditions.length ||
+      conditions.some((c, j) => labelKey(text(c?.label)) !== labelKey(clause.conditions[j].label))) return undefined;
+    return {
+      action: clause.action,
+      conditions: conditions.map((c) => ({ label: text(c?.label), source: toRef(c?.source) })),
+      targets: list(s.targets).map((t) => ({ ...toRef(t), label: text(asObject(t)?.label) })),
+      targetError: typeof s.target_error === 'string',
+      splitAmbiguous: s.target_split_ambiguous === true,
+    };
+  });
+}
+
+// Finds the one captured field an identity points at; undefined when none, 'ambiguous' when it is not a single field.
+function fieldByIdentity(ref: Ref, fields: CapturedField[]): CapturedField | 'ambiguous' | undefined {
+  const lookup = (identity: Record<string, unknown>) => {
+    const uid = idText(identity.uid);
+    const layoutId = idText(identity.layout_id);
+    const byUid = uid ? fields.filter((f) => f.uid === uid) : [];
+    if (byUid.length) return byUid.length === 1 ? byUid[0] : 'ambiguous' as const;
+    const byLayout = layoutId ? fields.filter((f) => f.layoutId === layoutId) : [];
+    return byLayout.length === 1 ? byLayout[0] : byLayout.length ? 'ambiguous' as const : undefined;
+  };
+  if (ref.identity) return lookup(ref.identity);
+  const hits = (ref.candidates ?? []).map(lookup);
+  if (!hits.length || hits.some((h) => h === undefined || h === 'ambiguous')) return hits.length ? 'ambiguous' : undefined;
+  return new Set(hits).size === 1 ? hits[0] : 'ambiguous';
+}
+
+const EMAIL_IN_TEXT = /[\w.+'-]+@[\w-]+(?:\.[\w-]+)+/;
+function withContactEmails(value: FormValue, resolve?: (name: string) => string | undefined): FormValue {
+  const one = (item: string) => EMAIL_IN_TEXT.exec(item)?.[0] ?? resolve?.(item) ?? item;
+  return typeof value === 'string' ? one(value) : Array.isArray(value) ? [...new Set(value.map(one))] : value;
+}
 
 // A comma can separate targets or be part of a label. Keep up to two complete partitions to detect ambiguity.
 function splitKnown(value: string, candidates: Iterable<string>): string[][] {
@@ -125,17 +199,41 @@ function parseRules(parts: string[]): (ParsedClause | Failure)[] {
   return results;
 }
 
-function convertRule(raw: ParsedClause, fields: CapturedField[]): FormRule | Failure {
+function structuredTargets(clause: StructuredClause | undefined, fields: CapturedField[]): CapturedField[] | Failure | undefined {
+  if (!clause || clause.targetError || !clause.targets.length) return undefined;
+  if (clause.splitAmbiguous) return 'target_list_ambiguous';
+  const found = new Set<CapturedField>();
+  for (const t of clause.targets) {
+    if (!t.identity && !t.candidates) return undefined;
+    const hit = fieldByIdentity(t, fields);
+    if (!hit) return undefined;
+    if (hit === 'ambiguous') {
+      const options = (t.candidates ?? []).map((c) => fieldByIdentity({ identity: c }, fields));
+      return options.length && options.every((o) => typeof o === 'object' && o.layout) ? 'target_layout_ambiguous' : 'target_label_ambiguous';
+    }
+    found.add(hit);
+  }
+  return [...found];
+}
+
+function convertRule(raw: ParsedClause, fields: CapturedField[], options: ConvertOptions, structured?: StructuredClause): FormRule | Failure {
   const conditions: FormCondition[] = [];
-  for (const c of raw.conditions) {
-    const candidates = fields.filter((f) => labelKey(f.label) === labelKey(c.label));
-    if (!candidates.length) return 'source_not_captured';
-    if (candidates.length > 1) return 'source_ambiguous';
-    const field = candidates[0].element;
+  for (const [i, c] of raw.conditions.entries()) {
+    const ref = structured?.conditions[i]?.source;
+    let captured = ref ? fieldByIdentity(ref, fields) : undefined;
+    if (captured === 'ambiguous') return 'source_ambiguous';
+    if (!captured) {
+      const candidates = fields.filter((f) => labelKey(f.label) === labelKey(c.label));
+      if (!candidates.length) return 'source_not_captured';
+      if (candidates.length > 1) return 'source_ambiguous';
+      captured = candidates[0];
+    }
+    const field = captured.element;
     if (!field) return 'source_unmapped';
     if (!isFormInput(field)) return 'source_not_input';
-    const value = c.operand === undefined ? undefined : operand(field, c.operator, c.operand);
+    let value = c.operand === undefined ? undefined : operand(field, c.operator, c.operand);
     if (c.operand !== undefined && value === undefined) return 'invalid_operand';
+    if (value !== undefined && (field.kind === 'contact' || field.kind === 'multi-contact')) value = withContactEmails(value, options.contactEmail);
     if (value !== undefined) {
       const many = c.operator.endsWith('-of');
       const valid = many ? Array.isArray(value) && value.length <= FORM_LIMITS.selections && value.every((v) => v.trim() &&
@@ -143,6 +241,16 @@ function convertRule(raw: ParsedClause, fields: CapturedField[]): FormRule | Fai
       if (!valid) return field.kind === 'contact' || field.kind === 'multi-contact' ? 'contact_identity_not_captured' : 'invalid_operand';
     }
     conditions.push({ fieldId: field.id, operator: c.operator, value });
+  }
+  const byIdentity = structuredTargets(structured, fields);
+  if (typeof byIdentity === 'string') return byIdentity;
+  if (byIdentity) {
+    const targets = new Set<string>();
+    for (const f of byIdentity) {
+      if (!f.element) return 'target_unmapped';
+      targets.add(f.element.id);
+    }
+    return { match: raw.match, conditions, action: raw.action, targets: [...targets].sort() };
   }
   const aliases = new Map<string, Map<string, CapturedField>>();
   function register(label: string, f: CapturedField) {
@@ -170,7 +278,7 @@ function convertRule(raw: ParsedClause, fields: CapturedField[]): FormRule | Fai
   return { match: raw.match, conditions, action: raw.action, targets: [...targets].sort() };
 }
 
-export function convertCapturedForms(payload: unknown, columns: Column[]) {
+export function convertCapturedForms(payload: unknown, columns: Column[], options: ConvertOptions = {}) {
   const data = asObject(payload);
   const counts = emptyCounts();
   const forms: { key: string; draft: FormDraft }[] = [];
@@ -213,9 +321,12 @@ export function convertCapturedForms(payload: unknown, columns: Column[]) {
       } else if (kinds.includes('browse-button') || strings(f?.input).includes('input:file')) {
         element = { ...base, label: label || 'Attachments', kind: 'file', required: f?.required === true };
       } else if (label) {
+        const sourceColumn = idText(f?.column_id) ?? idText(asObject(f?.contact)?.column_id);
+        const mappedId = sourceColumn === undefined ? undefined : options.columnId?.(sourceColumn);
+        const byId = mappedId === undefined ? undefined : columns.find((c) => c.id === mappedId);
         const exact = columns.filter((c) => labelKey(c.name) === labelKey(columnLabel));
         const alias = aliasKey(columnLabel);
-        const matching = exact.length || !alias ? exact : columns.filter((c) => !reservedLabels.has(labelKey(c.name)) && aliasKey(c.name) === alias);
+        const matching = byId ? [byId] : exact.length || !alias ? exact : columns.filter((c) => !reservedLabels.has(labelKey(c.name)) && aliasKey(c.name) === alias);
         const [column] = matching;
         if (matching.length === 1 && !mapped.has(column.id)) {
           const capturedKind = kinds.join(',');
@@ -245,7 +356,7 @@ export function convertCapturedForms(payload: unknown, columns: Column[]) {
       } else { counts.fieldsConverted++; definition.elements.push(element); }
       const layout = f?.is_divider === true ? 'Divider' : heading || kinds.includes('heading_title') || kinds.includes('heading_description') ? 'Heading' :
         element?.kind === 'file' ? 'File Upload' : undefined;
-      fields.push({ id, label: logicLabel, element, layout });
+      fields.push({ id, label: logicLabel, element, layout, uid: idText(f?.uid), layoutId: idText(f?.layout_id) });
     }
     const seenCaptures = new Set<string>();
     const seenRules = new Set<string>();
@@ -256,13 +367,16 @@ export function convertCapturedForms(payload: unknown, columns: Column[]) {
         const parts = strings(asObject(record)?.parts).map(text).filter(Boolean);
         // Unlike the concatenated display text, parts retain operand and target boundaries.
         const clauses = parseRules(parts);
+        const structured = structuredFor(record, clauses);
         if (!clauses.length) { failRule('capture_missing_parts'); continue; }
-        for (const clause of clauses) {
+        for (const [clauseIndex, clause] of clauses.entries()) {
           if (typeof clause === 'string') { failRule(clause); continue; }
-          const capturedKey = JSON.stringify([clause.match, clause.conditions.map((c) => [labelKey(c.label), c.operator, c.operand]), clause.action, commaKey(clause.targets)]);
+          const refKey = (r?: Ref) => r?.identity ? [r.identity.uid] : r?.candidates?.map((c) => c.uid);
+          const capturedKey = JSON.stringify([clause.match, clause.conditions.map((c, i) => [labelKey(c.label), c.operator, c.operand, refKey(structured[clauseIndex]?.conditions[i]?.source)]), clause.action, commaKey(clause.targets),
+            structured[clauseIndex]?.targets.map(refKey)]);
           if (seenCaptures.has(capturedKey)) { duplicateRuleCaptures++; continue; }
           seenCaptures.add(capturedKey);
-          const rule = convertRule(clause, fields);
+          const rule = convertRule(clause, fields, options, structured[clauseIndex]);
           if (typeof rule === 'string') { failRule(rule); continue; }
           const ruleKey = JSON.stringify([rule.match, rule.conditions.map((c) => JSON.stringify([c.fieldId, c.operator, Array.isArray(c.value) ? [...c.value].sort() : c.value])).sort(), rule.action, rule.targets]);
           if (seenRules.has(ruleKey)) { duplicateRuleCaptures++; continue; }
