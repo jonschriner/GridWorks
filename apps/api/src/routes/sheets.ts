@@ -3,11 +3,13 @@ import type { FastifyInstance } from 'fastify';
 import {
   COLUMN_TYPES,
   HierarchyError,
+  MAX_SORT_KEYS,
   planIndent,
   planInsert,
   planMove,
   planOutdent,
   planShift,
+  planSort,
   renameColumnInFormula,
   validateFormula,
   descendantIds,
@@ -18,6 +20,7 @@ import {
   type InsertPosition,
   type RowPlacement,
   type SheetSettings,
+  type SortKey,
   type TreeRow,
 } from '@gridworks/shared';
 import type { AuthUser } from '../auth/index.js';
@@ -388,6 +391,44 @@ export function sheetRoutes(app: FastifyInstance, ctx: AppContext) {
     const index = Number(b.index ?? 0);
     if (!Number.isInteger(index) || index < 0) throw badRequest('index must be a non-negative integer');
     return planMove(t, id, parentId, index);
+  });
+
+  /**
+   * "Apply sort permanently": reorders siblings in storage. Ordinary sorting is a client-side view
+   * operation; this is the only route that changes stored row order from a sort.
+   */
+  app.post('/api/sheets/:sheetId/sort', async (req) => {
+    const user = currentUser(req);
+    const { sheetId } = params<SheetParams>(req);
+    await requireSheet(db, user, sheetId, 'editRows');
+    const raw = body<{ keys: unknown }>(req).keys;
+    if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_SORT_KEYS) throw badRequest(`keys must list 1 to ${MAX_SORT_KEYS} sort levels.`);
+    await db.tx(async (q) => {
+      const cols = await loadColumns(q, sheetId);
+      const keys: SortKey[] = raw.map((k: unknown) => {
+        const key = (k ?? {}) as Partial<SortKey>;
+        if (!cols.some((c) => c.id === key.columnId)) throw badRequest(`Unknown column ${String(key.columnId)}`);
+        if (key.direction !== 'asc' && key.direction !== 'desc') throw badRequest('direction must be "asc" or "desc".');
+        return { columnId: key.columnId!, direction: key.direction };
+      });
+      if (new Set(keys.map((k) => k.columnId)).size !== keys.length) throw badRequest('Each column can only be used once.');
+      const rows = await loadRows(q, sheetId, cols);
+      const contactIds = cols.filter((c) => c.type === 'contact').map((c) => c.id);
+      const emails = [...new Set(rows.flatMap((r) => contactIds.map((id) => r.values[id]).filter((v): v is string => typeof v === 'string')))];
+      const contactNames = new Map<string, string | null>();
+      if (emails.length) {
+        const ph = emails.map((_, i) => `$${i + 1}`).join(', ');
+        for (const u of await q.query<{ email: string; display_name: string }>(`SELECT email, display_name FROM users WHERE email IN (${ph})`, emails)) {
+          contactNames.set(u.email, u.display_name);
+        }
+      }
+      const placements = planSort(rows, cols, keys, { contactNames });
+      if (!placements.length) return;
+      await applyPlacements(q, sheetId, user, placements);
+      await writeAudit(q, [{ sheetId, action: 'rows.sort', newValue: keys, userEmail: user.email }]);
+      await touch(q, sheetId);
+    });
+    return { rows: await loadRows(db, sheetId) };
   });
 
   /* ------------------------------ history ------------------------------ */

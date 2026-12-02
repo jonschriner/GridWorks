@@ -2,6 +2,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import type { AppContext } from './context.js';
 import { HttpError } from './errors.js';
 import { collabRoutes } from './routes/collab.js';
+import { filterRoutes } from './routes/filters.js';
 import { metaRoutes } from './routes/meta.js';
 import { shareRoutes } from './routes/shares.js';
 import { sheetRoutes } from './routes/sheets.js';
@@ -55,6 +56,7 @@ export async function buildApp(ctx: AppContext, opts: BuildOptions = {}): Promis
   sheetRoutes(app, ctx);
   shareRoutes(app, ctx);
   collabRoutes(app, ctx);
+  filterRoutes(app, ctx);
   updateRequestRoutes(app, ctx);
 
   app.setNotFoundHandler(staticHandler(ctx.cfg.webDistDir));
