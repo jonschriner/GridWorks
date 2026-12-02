@@ -900,6 +900,20 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
               onSettings={(g) => saveSettings({ gantt: g })}
               selectedRowId={selRowId}
               onSelectRow={(id) => openRow(id)}
+              allRows={rows}
+              schedule={data.sheet.settings.schedule}
+              canEdit={perm.editCells}
+              canEditColumns={perm.editColumns}
+              canEditLocked={perm.share}
+              onUpdateRow={async (rowId, cells) => setRows((await api.updateRow(sheetId, rowId, cells)).rows)}
+              onSaveSchedule={async (schedule) => {
+                await api.updateSheet(sheetId, { settings: { schedule } });
+                setData(await api.sheet(sheetId));
+              }}
+              onCreateColumn={async (name, type) => {
+                const r = await api.addColumn(sheetId, { name, type });
+                return r.columns.find((c) => c.name.startsWith(name) && !columns.some((o) => o.id === c.id))?.id;
+              }}
             />
           )}
           {view === 'card' && (
