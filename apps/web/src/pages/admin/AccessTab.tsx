@@ -80,7 +80,7 @@ export function AccessTab() {
                   <td className="num">{i.rowCount ?? '—'}</td>
                   <td>
                     <button className="link" onClick={() => setOpen(open === i.id ? null : i.id)} aria-expanded={open === i.id}>
-                      {i.principals.length} people
+                      {i.principals.length} {i.principals.length === 1 ? 'person' : 'people'}
                     </button>
                     {i.externalCount > 0 && <span className="tag external">{i.externalCount} external</span>}
                     {i.expiringCount > 0 && <span className="tag warn">{i.expiringCount} expiring</span>}

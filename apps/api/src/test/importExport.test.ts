@@ -64,6 +64,25 @@ describe('import: new sheet from CSV', () => {
     assert.equal(sheet.rows[0]!.cells[sheet.columns[0]!.id], '=SUM(1)');
   });
 
+  it('turns off thousands separators for ID-like number columns and honours an explicit choice', async () => {
+    const csv = 'Task,HDR Project Number,Qty,Doc ID\nA,10171911,1200,5001\nB,10171912,3400,5002\n';
+    const { a, sheet } = await importCsv(csv);
+    assert.equal(a.columns[1].options.noSeparators, true);
+    const opt = (n: string) => sheet.columns.find((x) => x.name === n)!.options;
+    assert.equal(opt('HDR Project Number').noSeparators, true);
+    assert.equal(opt('Doc ID').noSeparators, true);
+    assert.equal(opt('Qty').noSeparators, undefined);
+    const forced = await importCsv(csv, 'f.csv', (x) => x.columns.map((c: any) => ({ index: c.index, type: c.type, ...(c.index === 1 ? { noSeparators: false } : {}) })));
+    assert.equal(forced.sheet.columns.find((x) => x.name === 'HDR Project Number')!.options.noSeparators, undefined);
+  });
+
+  it('keeps noSeparators when a number column is created through the columns API', async () => {
+    const id = (await importCsv('Name\nA\n')).sheet.sheet.id;
+    const r = await env.as(JON).post(`/api/sheets/${id}/columns`, { name: 'Job Number', type: 'number', options: { noSeparators: true } });
+    assert.equal(r.statusCode, 201, r.body);
+    assert.equal(r.json().column.options.noSeparators, true);
+  });
+
   it('rejects empty, legacy .xls and oversized-zip uploads', async () => {
     assert.equal((await env.as(JON).post('/api/imports?filename=a.csv', Buffer.alloc(0), OCTET)).statusCode, 400);
     const xls = Buffer.concat([Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]), Buffer.alloc(100)]);

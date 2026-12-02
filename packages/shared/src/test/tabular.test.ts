@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { detectHeaderRow, inferColumnType, levelsToParents, parseCsv, parseNumberText, parseImportDate, toCsv, toExcelFormula } from '../index.js';
+import { defaultNoSeparators, detectHeaderRow, inferColumnType, levelsToParents, parseCsv, parseNumberText, parseImportDate, toCsv, toExcelFormula } from '../index.js';
+
+describe('defaultNoSeparators', () => {
+  it('flags identifier-like column names only', () => {
+    for (const n of ['HDR Project Number', 'Doc ID', 'Job No.', 'ProjectID', 'Item #', 'Invoice number']) assert.equal(defaultNoSeparators(n), true, n);
+    for (const n of ['Paid', 'Width', 'Qty', 'Cost', 'Numbers of units', 'Total']) assert.equal(defaultNoSeparators(n), false, n);
+  });
+});
 
 describe('csv', () => {
   it('parses quotes, embedded newlines, BOM and semicolon delimiter', () => {

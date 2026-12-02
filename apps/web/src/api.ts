@@ -44,7 +44,7 @@ export interface ImportAnalysis {
   sheet: string;
   headerRow: number;
   rowCount: number;
-  columns: { index: number; name: string; type: string; options: { choices?: string[] }; samples: string[]; blanks: number; empty: boolean }[];
+  columns: { index: number; name: string; type: string; options: { choices?: string[]; currency?: boolean; noSeparators?: boolean }; samples: string[]; blanks: number; empty: boolean }[];
   preview: string[][];
   hasHierarchy: boolean;
   targetColumns?: Column[];

@@ -179,4 +179,13 @@ describe('API dependency scheduling', () => {
     await edit(JON, 'Solo', { [c.dur]: '5d' });
     assert.equal(val('Solo', 'end'), '2025-06-03');
   });
+
+  it('derives a missing end date when dependencies are turned on', async () => {
+    await addRow('Legacy', { [c.start]: '2025-07-07', [c.dur]: '3d' });
+    assert.equal(val('Legacy', 'end'), null);
+    const on = await env.as(JON).patch(url(), { settings: { schedule: { enabled: true, startColumnId: c.start, endColumnId: c.end, durationColumnId: c.dur, predecessorColumnId: c.pred } } });
+    assert.equal(on.statusCode, 200, on.body);
+    await reload();
+    assert.equal(val('Legacy', 'end'), '2025-07-09');
+  });
 });

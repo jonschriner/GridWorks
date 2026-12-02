@@ -169,6 +169,12 @@ export interface InferredType {
   options: ColumnOptions;
 }
 
+/** Columns named like identifiers (Project Number, Doc ID, Job No.) look wrong with thousands separators. */
+export function defaultNoSeparators(name: string): boolean {
+  const n = name.trim();
+  return /number\s*$/i.test(n) || /(^|[^a-z])(id|no|num)\.?\s*$/i.test(n) || /[a-z]ID\s*$/.test(n) || /#\s*$/.test(n);
+}
+
 const isCurrencyFormat = (fmt?: string | null) => !!fmt && /[$€£]/.test(fmt);
 const isPercentFormat = (fmt?: string | null) => !!fmt && fmt.includes('%');
 
@@ -313,7 +319,7 @@ export function excelNumberFormat(col: Pick<Column, 'type' | 'options'>): string
   const t = col.type === 'formula' ? col.options.format : col.type;
   if (t === 'date') return 'yyyy-mm-dd';
   if (t === 'percent') return '0.0%';
-  if (t === 'currency' || (t === 'number' && col.options.currency)) return '"$"#,##0.00';
+  if (t === 'currency' || (t === 'number' && col.options.currency)) return col.options.noSeparators ? '"$"0.00' : '"$"#,##0.00';
   return undefined;
 }
 

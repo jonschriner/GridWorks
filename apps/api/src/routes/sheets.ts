@@ -93,6 +93,7 @@ function validateOptions(type: ColumnType, options: unknown): ColumnOptions {
     out.format = o.format;
   }
   if (type === 'number' && o.currency) out.currency = true;
+  if ((type === 'number' || type === 'formula') && o.noSeparators === true) out.noSeparators = true;
   return out;
 }
 

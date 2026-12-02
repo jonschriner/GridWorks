@@ -8,6 +8,7 @@ import {
   detectDateOrder,
   detectHeaderRow,
   distinctChoices,
+  defaultNoSeparators,
   inferColumnType,
   isBlankCell,
   levelsToParents,
@@ -155,7 +156,8 @@ export function analyze(token: string, fileName: string, file: ParsedFile, sheet
     const blanks = values.filter(isBlankCell).length;
     const inferred = inferColumnType(values, view.formats[index]);
     const samples = values.filter((v) => !isBlankCell(v)).slice(0, 3).map(display);
-    return { index, name, type: inferred.type, options: inferred.options, samples, blanks, empty: blanks === values.length };
+    const options = inferred.type === 'number' && defaultNoSeparators(name) ? { ...inferred.options, noSeparators: true } : inferred.options;
+    return { index, name, type: inferred.type, options, samples, blanks, empty: blanks === values.length };
   });
   return {
     token,
@@ -255,7 +257,7 @@ export interface NewSheetSpec {
   name: string;
   hierarchy: boolean;
   primaryIndex?: number;
-  columns: { index: number; name?: string; type: ImportColumnType; choices?: string[]; currency?: boolean; include?: boolean }[];
+  columns: { index: number; name?: string; type: ImportColumnType; choices?: string[]; currency?: boolean; noSeparators?: boolean; include?: boolean }[];
 }
 
 const IMPORT_TYPES: ImportColumnType[] = ['text', 'number', 'date', 'checkbox', 'dropdown', 'contact', 'percent'];
@@ -298,6 +300,7 @@ export async function importAsNewSheet(
     const options: ColumnOptions = {};
     if (t.type === 'dropdown') options.choices = t.choices ?? [];
     if (t.type === 'number' && picked[i]!.currency) options.currency = true;
+    if (t.type === 'number' && (picked[i]!.noSeparators ?? defaultNoSeparators(t.name))) options.noSeparators = true;
     return { name: t.name, type: t.type, options, isPrimary: t.index === primaryIndex, width: Math.max(90, Math.min(300, 40 + t.name.length * 9)) };
   });
 

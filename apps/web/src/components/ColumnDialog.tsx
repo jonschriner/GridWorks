@@ -33,6 +33,7 @@ export function ColumnDialog({ column, columns, sheetId, canEdit, onClose, onSav
   const [formula, setFormula] = useState(column?.formula ?? '');
   const [format, setFormat] = useState<ColumnOptions['format']>(column?.options.format ?? 'number');
   const [currency, setCurrency] = useState(!!column?.options.currency);
+  const [noSeparators, setNoSeparators] = useState(column ? !!column.options.noSeparators : false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [refDialog, setRefDialog] = useState(false);
@@ -63,6 +64,7 @@ export function ColumnDialog({ column, columns, sheetId, canEdit, onClose, onSav
       if (type === 'dropdown') options.choices = choices.split('\n').map((c) => c.trim()).filter(Boolean);
       if (type === 'formula') options.format = format;
       if (type === 'number' && currency) options.currency = true;
+      if ((type === 'number' || type === 'formula') && noSeparators) options.noSeparators = true;
       return onSave({ name: name.trim(), type, options, formula: type === 'formula' ? formula.replace(/^=/, '') : undefined });
     });
 
@@ -93,6 +95,11 @@ export function ColumnDialog({ column, columns, sheetId, canEdit, onClose, onSav
       {type === 'number' && (
         <label className="check">
           <input type="checkbox" checked={currency} onChange={(e) => setCurrency(e.target.checked)} disabled={!canEdit} /> Show as currency
+        </label>
+      )}
+      {(type === 'number' || type === 'formula') && (
+        <label className="check">
+          <input type="checkbox" checked={noSeparators} onChange={(e) => setNoSeparators(e.target.checked)} disabled={!canEdit} /> No thousands separators (for IDs and project numbers)
         </label>
       )}
       {type === 'formula' && (

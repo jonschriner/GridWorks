@@ -211,6 +211,20 @@ async function run(q: Queryable, sch: ScheduleSettings, o: ScheduleHookOptions):
         }
       }
     }
+    if (o.rebuild) {
+      // Rows saved while dependencies were off may lack one of start/end/duration; derive it.
+      for (const n of nodes) {
+        if (n.manual || parents.has(n.id)) continue;
+        const missing = [n.start, n.end, n.duration].filter((v) => v === null).length;
+        if (missing !== 1) continue;
+        const edited = n.end === null ? { start: true, end: false, duration: false } : n.start === null ? { start: false, end: true, duration: false } : { start: true, end: true, duration: false };
+        try {
+          Object.assign(n, normalizeEdit(cal, { start: n.start, end: n.end, duration: n.duration }, edited));
+        } catch {
+          // leave inconsistent rows as they are
+        }
+      }
+    }
     const res = recalculate(nodes, cal, o.structural || o.rebuild ? { all: true, maxChanges: MAX_CHANGES } : { seeds: [...(o.edits?.keys() ?? [])], maxChanges: MAX_CHANGES });
     for (const [id, p] of res.patches) Object.assign(nodeById.get(id)!, p as NodePatch);
   } catch (e) {

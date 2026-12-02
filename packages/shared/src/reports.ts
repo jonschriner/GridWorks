@@ -179,6 +179,7 @@ export function parseReportColumn(raw: unknown): ParseResult<ReportColumn> {
     if (Array.isArray(raw.options.choices)) options.choices = raw.options.choices.filter((c): c is string => typeof c === 'string').slice(0, 500);
     if (['text', 'number', 'percent', 'date', 'currency'].includes(raw.options.format as string)) options.format = raw.options.format as ColumnOptions['format'];
     if (raw.options.currency === true) options.currency = true;
+    if (raw.options.noSeparators === true) options.noSeparators = true;
   }
   let aliases: string[] = [];
   if (raw.aliases !== undefined) {

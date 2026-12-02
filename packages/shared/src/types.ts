@@ -36,6 +36,8 @@ export interface ColumnOptions {
   format?: 'text' | 'number' | 'percent' | 'date' | 'currency';
   /** Currency display for number columns. */
   currency?: boolean;
+  /** Show numbers without thousands separators (IDs, project numbers). */
+  noSeparators?: boolean;
 }
 
 export interface Column {

@@ -10,6 +10,8 @@ export function formatDate(v: unknown): string {
 
 const money = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', maximumFractionDigits: 2 });
 const numFmt = new Intl.NumberFormat(undefined, { maximumFractionDigits: 4 });
+const numFmtPlain = new Intl.NumberFormat(undefined, { maximumFractionDigits: 4, useGrouping: false });
+const moneyPlain = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', maximumFractionDigits: 2, useGrouping: false });
 
 /** Display string for a computed value given its column. */
 export function formatValue(col: Pick<Column, 'type' | 'options'>, v: CellValue): string {
@@ -18,11 +20,12 @@ export function formatValue(col: Pick<Column, 'type' | 'options'>, v: CellValue)
   let type: ColumnType | 'currency' = col.type;
   if (col.type === 'formula') type = (col.options.format as ColumnType | 'currency' | undefined) ?? 'text';
   if (col.type === 'number' && col.options.currency) type = 'currency';
+  const plain = !!col.options.noSeparators;
   switch (type) {
     case 'currency':
-      return typeof v === 'number' ? money.format(v) : String(v);
+      return typeof v === 'number' ? (plain ? moneyPlain : money).format(v) : String(v);
     case 'number':
-      return typeof v === 'number' ? numFmt.format(v) : String(v);
+      return typeof v === 'number' ? (plain ? numFmtPlain : numFmt).format(v) : String(v);
     case 'percent':
       return typeof v === 'number' ? `${Math.round(v * 1000) / 10}%` : String(v);
     case 'date':
@@ -31,7 +34,7 @@ export function formatValue(col: Pick<Column, 'type' | 'options'>, v: CellValue)
       return v ? '✓' : '';
     default:
       if (typeof v === 'boolean') return v ? 'TRUE' : 'FALSE';
-      if (typeof v === 'number') return numFmt.format(v);
+      if (typeof v === 'number') return (plain ? numFmtPlain : numFmt).format(v);
       if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)) return formatDate(v);
       return String(v);
   }

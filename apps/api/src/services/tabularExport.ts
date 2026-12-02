@@ -227,8 +227,8 @@ function printValue(col: Column, v: CellValue | undefined): string {
   if (t === 'checkbox') return v ? '✓' : '';
   if (typeof v === 'number') {
     if (t === 'percent') return `${Math.round(v * 1000) / 10}%`;
-    if (t === 'currency' || (col.type === 'number' && col.options.currency)) return v.toLocaleString('en-US', { style: 'currency', currency: 'USD' });
-    return v.toLocaleString('en-US', { maximumFractionDigits: 4 });
+    if (t === 'currency' || (col.type === 'number' && col.options.currency)) return v.toLocaleString('en-US', { style: 'currency', currency: 'USD', useGrouping: !col.options.noSeparators });
+    return v.toLocaleString('en-US', { maximumFractionDigits: 4, useGrouping: !col.options.noSeparators });
   }
   if (typeof v === 'boolean') return v ? 'TRUE' : 'FALSE';
   const m = DATE.exec(v);

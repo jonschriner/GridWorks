@@ -10,6 +10,8 @@ interface ColState {
   include: boolean;
   name: string;
   type: string;
+  currency?: boolean;
+  noSeparators?: boolean;
 }
 
 export function ImportDialog({ target, onClose, onDone }: { target: ImportTarget; onClose: () => void; onDone: (sheetId: string) => void }) {
@@ -41,7 +43,7 @@ export function ImportDialog({ target, onClose, onDone }: { target: ImportTarget
 
   const adopt = (next: ImportAnalysis, keepName = false) => {
     setA(next);
-    setCols(next.columns.map((c) => ({ include: !c.empty, name: c.name, type: c.type })));
+    setCols(next.columns.map((c) => ({ include: !c.empty, name: c.name, type: c.type, currency: c.options.currency, noSeparators: c.options.noSeparators })));
     setPrimary(Math.max(0, next.columns.findIndex((c) => !c.empty)));
     setHierarchy(next.hasHierarchy);
     if (next.mapping) setMapping(next.mapping.map((m) => m.columnId));
@@ -62,7 +64,7 @@ export function ImportDialog({ target, onClose, onDone }: { target: ImportTarget
     a &&
     run(async () => {
       if (target.kind === 'new') {
-        const columns = cols.map((c, index) => ({ index, include: c.include, name: c.name, type: c.type }));
+        const columns = cols.map((c, index) => ({ index, include: c.include, name: c.name, type: c.type, currency: c.currency, noSeparators: c.noSeparators }));
         const r = await api.commitImportNew(a.token, { workspaceId: target.workspaceId, name, sheet: a.sheet, headerRow: a.headerRow, hierarchy, primaryIndex: primary, columns });
         setResult(r);
         if (!r.warningCount) onDone(r.sheetId);
