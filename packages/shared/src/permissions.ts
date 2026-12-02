@@ -50,6 +50,7 @@ export type Capability =
   | 'editRows'
   | 'attach'
   | 'sendUpdateRequest'
+  | 'manageForms'
   | 'editColumns'
   | 'editSummaryDefinitions'
   | 'renameSheet'
@@ -64,6 +65,7 @@ const CAPABILITY_MIN_ROLE: Record<Capability, Role> = {
   editRows: 'editor',
   attach: 'editor',
   sendUpdateRequest: 'editor',
+  manageForms: 'editor',
   createSheet: 'editor',
   editColumns: 'admin',
   editSummaryDefinitions: 'admin',
@@ -73,7 +75,7 @@ const CAPABILITY_MIN_ROLE: Record<Capability, Role> = {
 };
 
 /** Capabilities that external users never get, regardless of role. */
-const INTERNAL_ONLY: Capability[] = ['share', 'deleteSheet', 'createSheet', 'sendUpdateRequest', 'editColumns', 'editSummaryDefinitions', 'renameSheet'];
+const INTERNAL_ONLY: Capability[] = ['share', 'deleteSheet', 'createSheet', 'sendUpdateRequest', 'manageForms', 'editColumns', 'editSummaryDefinitions', 'renameSheet'];
 
 /** True for capabilities that external collaborators can never have, whatever their role. */
 export function isInternalOnly(capability: Capability): boolean {
