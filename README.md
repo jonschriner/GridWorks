@@ -289,6 +289,26 @@ See `.env.example` for every variable. The important ones:
 
 ---
 
+## Reports and dashboards
+
+Sizing context: the Smartsheet source held 37 reports and 2 dashboards, so both are built to be few, shared and long-lived rather than per-user.
+
+**Reports** (`/reports`, nav bar): a saved report pulls rows from several sheets (or a whole workspace) into one table.
+- **Sources:** pick sheets and/or workspaces; a workspace source also covers sheets added later.
+- **Columns by name:** each report column is matched to a sheet column by name (case-insensitive) or alias; virtual *Sheet* and *Workspace* columns are available. Sheets without a match show blanks.
+- **Query:** filter (same engine and dialog as sheet filters), up to 4 sort keys, up to 2 group keys, per-column summaries (sum, avg, count, distinct, ...), conditional formatting rules (same model as sheets).
+- **Write-back:** double-click a cell to edit the source sheet. It requires edit access to that sheet, is rejected for formula columns and rows locked to non-admins, is audited (`report.writeback`) and fires the sheet's automations. Each row links to its source row (`/sheets/:id?row=:rowId`).
+- **Export:** `GET /api/reports/:id/export?format=csv` (UTF-8, adds a "Source sheet" column). XLSX export belongs to the Excel import/export work.
+- **Builder:** sources, columns, filter, sort/group, summaries, formatting, with a debounced live preview.
+
+**Dashboards** (`/dashboards`): a 12-column grid with drag-and-resize in edit mode. Widgets: chart (column, bar, line, pie, donut; hand-written SVG, no chart dependency), metric, report, sheet, rich text (small markdown subset rendered without HTML injection), image (URL or upload up to about 500 KB; SVG refused), shortcuts and title. Charts and metrics aggregate a sheet or a report (count, sum, average, min, max, distinct, checked; date bucketing; series splitting).
+
+**Permissions.** Reports and dashboards live in a workspace and have their own shares (`asset_shares`) plus inherited workspace shares; external users must have an expiring share. Data is always computed with the *viewer's* sheet access: rows from sheets the viewer cannot open are omitted without revealing names or counts, and a dashboard share never grants access to its source sheets. A chart whose sheet the viewer cannot read shows "No access to this data source". Authors can only reference sheets and reports they can see.
+
+**API:** `GET/POST /api/reports`, `GET /api/reports/source-catalog`, `POST /api/reports/preview`, `GET/PATCH/DELETE /api/reports/:id`, `GET /api/reports/:id/data`, `GET /api/reports/:id/export`, `PATCH /api/reports/:id/rows/:rowId`; the same shape under `/api/dashboards` (`/data` returns data per widget id, `/preview` evaluates an unsaved definition); `/api/{reports|dashboards}/:id/shares`. **Code:** `packages/shared/src/{aggregate,reports,dashboard}.ts`, `apps/api/src/services/{assets,reports,dashboards}.ts`, routes `reports.ts`, `dashboards.ts`, `assetShares.ts`, migration `008_reports.sql`, web `pages/{AssetList,ReportPage,ReportBuilder,DashboardPage}.tsx`.
+
+---
+
 ## Automations
 
 Smartsheet-style rules: **trigger → conditions → actions**, per sheet, managed from the **Automation** button in the sheet toolbar (internal editors and above).
