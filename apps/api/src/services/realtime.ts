@@ -56,6 +56,8 @@ interface Pending {
   total: number;
   actor: string;
   via: string;
+  /** Set only while every merged write came from the same client tab. */
+  origin: string | null;
   timer: ReturnType<typeof setTimeout>;
 }
 
@@ -100,10 +102,10 @@ export class RealtimeHub {
       let p = this.pending.get(e.sheetId);
       if (!p) {
         const sheetId = e.sheetId;
-        p = { changes: [], total: 0, actor: e.userEmail, via: e.via ?? 'app', timer: setTimeout(() => this.flush(sheetId), this.coalesceMs) };
+        p = { changes: [], total: 0, actor: e.userEmail, via: e.via ?? 'app', origin: e.origin ?? null, timer: setTimeout(() => this.flush(sheetId), this.coalesceMs) };
         p.timer.unref?.();
         this.pending.set(e.sheetId, p);
-      }
+      } else if (p.origin !== (e.origin ?? null)) p.origin = null;
       p.total++;
       if (p.changes.length < this.maxChanges) p.changes.push({ action: e.action, rowId: e.rowId ?? null, columnId: e.columnId ?? null });
       if (p.actor !== e.userEmail) p.actor = e.userEmail;
@@ -128,6 +130,7 @@ export class RealtimeHub {
       at: this.now().toISOString(),
       actor: p.actor,
       via: p.via,
+      ...(p.origin ? { origin: p.origin } : null),
       changes: p.changes,
       truncated: p.total > p.changes.length,
     };

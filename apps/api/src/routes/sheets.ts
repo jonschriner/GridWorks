@@ -127,6 +127,17 @@ export function sheetRoutes(app: FastifyInstance, ctx: AppContext) {
     return loadSheetPayload(db, sheet, role!, userType);
   });
 
+  // Fresh values for just the rows another client touched; `delta: null` tells the caller to refetch the whole sheet.
+  app.get('/api/sheets/:sheetId/rows-delta', async (req) => {
+    const user = currentUser(req);
+    const { sheetId } = params<SheetParams>(req);
+    await requireSheet(db, user, sheetId, 'view');
+    const q = query<{ rows?: string; columns?: string }>(req);
+    const rowIds = (q.rows ?? '').split(',').filter(Boolean).slice(0, 500);
+    const columnIds = (q.columns ?? '').split(',').filter(Boolean);
+    return { delta: await loadRowsDelta(db, sheetId, { editedRowIds: rowIds, editedColumnIds: columnIds }) };
+  });
+
   app.patch('/api/sheets/:sheetId', async (req) => {
     const user = currentUser(req);
     const { sheetId } = params<SheetParams>(req);

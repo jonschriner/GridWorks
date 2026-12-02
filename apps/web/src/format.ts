@@ -42,6 +42,7 @@ export function editorText(col: Pick<Column, 'type'>, raw: unknown): string {
   if (raw === null || raw === undefined) return '';
   if (typeof raw === 'string' && raw.startsWith('=')) return raw;
   if (col.type === 'percent' && typeof raw === 'number') return String(Math.round(raw * 100000) / 1000);
+  if (col.type === 'date' && typeof raw === 'string' && /^\d{4}-\d{2}-\d{2}/.test(raw)) return `${raw.slice(5, 7)}/${raw.slice(8, 10)}/${raw.slice(0, 4)}`;
   return String(raw);
 }
 

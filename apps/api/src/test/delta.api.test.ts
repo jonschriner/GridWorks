@@ -56,6 +56,20 @@ describe('API cell edits answer with changed rows only', () => {
     assert.ok(added.rows && added.createdRowIds.length === 1);
   });
 
+  it('serves fresh values for just the rows another client edited, or null when a reload is needed', async () => {
+    const sheet = await load();
+    const target = sheet.rows[1];
+    await env.ctx.db.query('UPDATE sheet_rows SET cells = cells || $2::jsonb WHERE id = $1', [target.id, JSON.stringify({ [issue]: 'changed elsewhere', [status]: 'Resolved' })]);
+    const get = (rows: string[], columns: string[]) => env.as(JON).get(`${url()}/rows-delta?rows=${rows.join(',')}&columns=${columns.join(',')}`);
+    const wide = (await get([target.id], [issue])).json<{ delta: RowDelta[] | null }>();
+    assert.equal(wide.delta, null, 'Issue feeds the COUNTIF column');
+    const ok = (await get([target.id], [status])).json<{ delta: RowDelta[] }>();
+    assert.equal(ok.delta.length, 1);
+    assert.equal(ok.delta[0].values[status], 'Resolved');
+    assert.equal((await get(['no-such-row'], [status])).json<{ delta: unknown }>().delta, null);
+    assert.equal((await env.as('stranger@hdrinc.com').get(`${url()}/rows-delta?rows=${target.id}&columns=${status}`)).statusCode, 404);
+  });
+
   it('lets undo restore a dropdown value that predates the current choices, but not a fresh edit', async () => {
     const sheet = await load();
     const row = sheet.rows[2];

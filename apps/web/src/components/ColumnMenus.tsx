@@ -28,10 +28,12 @@ interface HeaderMenuProps {
   onHide: () => void;
   /** Only while a saved view is open: reorder columns for that view without touching the sheet. */
   onMoveInView?: (dir: -1 | 1) => void;
+  sortDir?: 'asc' | 'desc' | null;
+  onSort?: (dir: 'asc' | 'desc' | null) => void;
   onClose: () => void;
 }
 
-export function ColumnHeaderMenu({ column, anchor, isFreezeEdge, canHide, onEdit, onFreeze, onHide, onMoveInView, onClose }: HeaderMenuProps) {
+export function ColumnHeaderMenu({ column, anchor, isFreezeEdge, canHide, onEdit, onFreeze, onHide, onMoveInView, sortDir, onSort, onClose }: HeaderMenuProps) {
   const root = useRef<HTMLDivElement>(null);
   useDismiss(true, onClose, root);
   const run = (fn: () => void) => () => {
@@ -44,6 +46,21 @@ export function ColumnHeaderMenu({ column, anchor, isFreezeEdge, canHide, onEdit
       <button role="menuitem" autoFocus onClick={run(onEdit)}>
         Edit column…
       </button>
+      {onSort && (
+        <>
+          <button role="menuitem" className={sortDir === 'asc' ? 'active' : ''} onClick={run(() => onSort('asc'))}>
+            Sort ascending ▲
+          </button>
+          <button role="menuitem" className={sortDir === 'desc' ? 'active' : ''} onClick={run(() => onSort('desc'))}>
+            Sort descending ▼
+          </button>
+          {sortDir && (
+            <button role="menuitem" onClick={run(() => onSort(null))}>
+              Clear sort
+            </button>
+          )}
+        </>
+      )}
       <button role="menuitem" onClick={run(onFreeze)}>
         {isFreezeEdge ? 'Unfreeze columns' : 'Freeze up to this column'}
       </button>

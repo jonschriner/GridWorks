@@ -23,6 +23,7 @@ import { dashboardRoutes } from './routes/dashboards.js';
 import { assetShareRoutes } from './routes/assetShares.js';
 import { adminRoutes } from './routes/admin.js';
 import { identify } from './services/adminIdentity.js';
+import { requestOrigin } from './db/index.js';
 import { staticHandler } from './static.js';
 
 const PUBLIC_PREFIXES = ['/api/health', '/api/config', '/api/public/', '/api/dev/users'];
@@ -50,6 +51,11 @@ export async function buildApp(ctx: AppContext, opts: BuildOptions = {}): Promis
     if (!path.startsWith('/api/')) return;
     if (PUBLIC_PREFIXES.some((p) => path === p || path.startsWith(p))) return;
     req.user = await identify(ctx, await ctx.auth.authenticate(req.headers));
+  });
+
+  app.addHook('preHandler', (req, _reply, done) => {
+    const h = req.headers['x-gw-client'];
+    requestOrigin.run(typeof h === 'string' && h.length <= 64 ? h : undefined, done);
   });
 
   app.addHook('onSend', async (req, reply, payload) => {

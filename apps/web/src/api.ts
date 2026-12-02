@@ -89,8 +89,11 @@ export async function request<T>(method: string, path: string, body?: unknown, o
   }
 }
 
+/** Identifies this browser tab, so the server can tell it which live changes are echoes of its own writes. */
+export const clientId = typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : String(Math.random()).slice(2);
+
 async function requestInner<T>(method: string, path: string, body?: unknown, opts: { auth?: boolean; headers?: Record<string, string> } = {}): Promise<T> {
-  const headers: Record<string, string> = { ...(opts.headers ?? (opts.auth === false ? {} : await headerProvider())) };
+  const headers: Record<string, string> = { ...(opts.headers ?? (opts.auth === false ? {} : await headerProvider())), 'x-gw-client': clientId };
   const init: RequestInit = { method, headers };
   if (body !== undefined) {
     headers['content-type'] = 'application/json';
@@ -193,6 +196,7 @@ export const api = {
   createSheet: (workspaceId: string, name: string) => request<{ id: string }>('POST', `/api/workspaces/${workspaceId}/sheets`, { name }),
 
   sheet: (id: string) => request<SheetPayload>('GET', s(id)),
+  rowsDelta: (id: string, rowIds: string[], columnIds: string[]) => request<{ delta: RowDelta[] | null }>('GET', `${s(id)}/rows-delta?rows=${rowIds.join(',')}&columns=${columnIds.join(',')}`),
   updateSheet: (id: string, patch: { name?: string; settings?: SheetSettings }) => request<Sheet>('PATCH', s(id), patch),
   deleteSheet: (id: string) => request('DELETE', s(id)),
 

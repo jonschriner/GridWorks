@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+
 /** A write the application performed (mirrors audit entries plus comments etc.). Fired before the surrounding transaction commits. */
 export interface MutationEvent {
   sheetId: string;
@@ -6,9 +8,14 @@ export interface MutationEvent {
   action: string;
   userEmail: string;
   via?: string;
+  /** Browser tab that made the request (x-gw-client), so that tab can ignore the echo of its own write. */
+  origin?: string;
   oldValue?: unknown;
   newValue?: unknown;
 }
+
+/** The calling client's id for the duration of a request. */
+export const requestOrigin = new AsyncLocalStorage<string | undefined>();
 
 /** Per-database fan-out of writes; real-time push and notifications subscribe to it. */
 export class MutationBus {
@@ -19,6 +26,8 @@ export class MutationBus {
   }
   emit(events: MutationEvent[]): void {
     if (!events.length) return;
+    const origin = requestOrigin.getStore();
+    if (origin) events = events.map((e) => (e.origin || (e.via && e.via !== 'app' && e.via !== 'schedule') ? e : { ...e, origin }));
     for (const fn of this.listeners) {
       try {
         fn(events);

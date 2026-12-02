@@ -242,6 +242,14 @@ export function Grid(props: Props) {
     pick({ rowId: rows[0].id, colId: columns[0].id }, { rowId: rows[rows.length - 1].id, colId: columns[columns.length - 1].id });
   };
 
+  const selectColumn = (colId: string, extend: boolean) => {
+    if (!rows.length) return;
+    const last = rows[rows.length - 1].id;
+    const anchorCol = extend && selected ? selected.colId : colId;
+    pick({ rowId: rows[0].id, colId: anchorCol }, { rowId: last, colId });
+    focusGrid();
+  };
+
   // Pointer -> cell position, honouring scroll and clamping to the grid.
   const posAt = (clientX: number, clientY: number): CellPos => {
     const el = scrollRef.current!;
@@ -482,15 +490,23 @@ export function Grid(props: Props) {
                 title={col.formula ? `=${col.formula}` : col.type}
                 aria-sort={dir === 'asc' ? 'ascending' : dir === 'desc' ? 'descending' : 'none'}
               >
-                <button className="th-label th-sort" onClick={() => props.onSortColumn(col.id)} aria-label={`Sort by ${col.name}`} title="Click to sort: ascending, descending, none">
+                <button
+                  className="th-label th-select"
+                  onClick={(e) => selectColumn(col.id, e.shiftKey)}
+                  aria-label={`Select column ${col.name}`}
+                  title="Click to select the column · shift+click to extend"
+                >
                   {col.type === 'formula' && <span className="fx">ƒx</span>}
                   {flexRender(h.column.columnDef.header, h.getContext())}
-                  {dir && (
-                    <span className="sort-ind" aria-hidden="true">
-                      {dir === 'asc' ? '▲' : '▼'}
-                      {props.sortKeys.length > 1 && <sub>{level + 1}</sub>}
-                    </span>
-                  )}
+                </button>
+                <button
+                  className={`th-sortbtn${dir ? ' active' : ''}`}
+                  onClick={() => props.onSortColumn(col.id)}
+                  aria-label={`Sort by ${col.name}`}
+                  title="Sort: ascending, descending, none"
+                >
+                  {dir ? (dir === 'asc' ? '▲' : '▼') : '⇅'}
+                  {dir && props.sortKeys.length > 1 && <sub>{level + 1}</sub>}
                 </button>
                 <button className="th-menu" onClick={(e) => props.onColumnMenu(col.id, e.currentTarget.getBoundingClientRect())} title="Column options" aria-label={`Column options for ${col.name}`}>
                   ▾

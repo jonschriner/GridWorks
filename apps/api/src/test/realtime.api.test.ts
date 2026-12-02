@@ -101,6 +101,22 @@ describe('API real-time event streams', () => {
     watcher.close();
   });
 
+  it('tags an event with the writing tab so that tab can skip its own echo (and only then)', async () => {
+    const watcher = await open(events(env.scheduleId), JON);
+    await watcher.waitFor((m) => m.event === 'hello');
+    const row = rowNamed(sheet, 'Clinical equipment planning');
+    const notes = col(sheet, 'Notes');
+    const write = (text: string, client?: string) =>
+      env.app.inject({ method: 'PATCH', url: `/api/sheets/${env.scheduleId}/rows/${row.id}`, headers: { 'x-dev-user': JON, ...(client ? { 'x-gw-client': client } : {}) }, payload: { cells: { [notes]: text } } });
+    assert.equal((await write('from tab A', 'tab-a')).statusCode, 200);
+    await watcher.waitFor((m) => m.event === 'change');
+    assert.equal(watcher.changes()[0].origin, 'tab-a');
+    assert.equal((await write('from nowhere')).statusCode, 200);
+    await watcher.waitFor(() => watcher.changes().length >= 2);
+    assert.equal(watcher.changes()[1].origin, undefined);
+    watcher.close();
+  });
+
   it('does not leak events across sheets', async () => {
     const onTracker = await open(events(env.trackerId), PAT);
     const onSchedule = await open(events(env.scheduleId), PAT);

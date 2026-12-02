@@ -70,6 +70,7 @@ import { FindBar } from '../components/FindBar';
 import { FormBuilder } from '../components/FormBuilder';
 import { ConditionalFormattingDialog } from '../components/ConditionalFormattingDialog';
 import { ExportMenu } from '../components/ExportMenu';
+import { MenuButton } from '../components/MenuButton';
 import { ImportDialog } from '../components/ImportDialog';
 import { FormatToolbar, type FormatScope } from '../components/FormatToolbar';
 import { PresenceBar } from '../components/PresenceBar';
@@ -201,7 +202,14 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
   const live = useSheetRealtime({
     sheetId,
     me: me.email,
-    refresh: async (stillValid) => {
+    refresh: async (stillValid, changed) => {
+      if (changed) {
+        const { delta } = await api.rowsDelta(sheetId, changed.rowIds, changed.columnIds);
+        if (delta) {
+          if (stillValid()) setData((d) => (d ? { ...d, rows: applyRowDeltas(d.rows, delta) } : d));
+          return;
+        }
+      }
       const next = await api.sheet(sheetId);
       if (stillValid()) setData(next);
     },
@@ -766,6 +774,7 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
         </button>
       </div>
 
+      <div className="toolrow">
       <div className="view-controls">
         <ViewsMenu views={savedViews} meEmail={me.email} canShare={perm.editCells} isAdmin={perm.share} onMessage={flash} />
         <FilterMenu
@@ -864,31 +873,22 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
           <button onClick={addRow} disabled={!perm.editRows} title="Add row below the selection (or at the bottom)">
             + Row
           </button>
-          <button onClick={() => selRowId && rowCommand('insert-above', selRowId)} disabled={!perm.editRows || !selRowId}>
-            Insert above
-          </button>
-          <button onClick={() => selRowId && rowCommand('insert-child', selRowId)} disabled={!perm.editRows || !selRowId}>
-            Add child
-          </button>
-          <span className="divider" />
-          <button onClick={() => selRowId && rowCommand('outdent', selRowId)} disabled={!perm.editRows || !selRowId || viewSorted} title="Outdent (Shift+Tab)">
-            ⇤ Outdent
-          </button>
-          <button onClick={() => selRowId && rowCommand('indent', selRowId)} disabled={!perm.editRows || !selRowId || viewSorted} title="Indent (Tab)">
-            Indent ⇥
-          </button>
-          <button onClick={() => selRowId && rowCommand('move-up', selRowId)} disabled={!perm.editRows || !selRowId || viewSorted} title="Move up">
-            ↑
-          </button>
-          <button onClick={() => selRowId && rowCommand('move-down', selRowId)} disabled={!perm.editRows || !selRowId || viewSorted} title="Move down">
-            ↓
-          </button>
-          <button className="danger" onClick={() => selRowId && rowCommand('delete', selRowId)} disabled={!perm.editRows || !selRowId}>
-            {selectedRows.size > 1 ? `Delete ${selectedRows.size} rows` : 'Delete row'}
-          </button>
-          <span className="divider" />
-          <button onClick={() => setCollapsed(new Set())}>Expand all</button>
-          <button onClick={() => setCollapsed(new Set(hasChildren))}>Collapse all</button>
+          <MenuButton
+            label="Row"
+            title="Row commands"
+            items={[
+              { label: 'Insert row above', onSelect: () => selRowId && rowCommand('insert-above', selRowId), disabled: !perm.editRows || !selRowId },
+              { label: 'Add child row', onSelect: () => selRowId && rowCommand('insert-child', selRowId), disabled: !perm.editRows || !selRowId },
+              { label: 'Indent  (Ctrl+])', onSelect: () => selRowId && rowCommand('indent', selRowId), disabled: !perm.editRows || !selRowId || viewSorted, divider: true },
+              { label: 'Outdent  (Ctrl+[)', onSelect: () => selRowId && rowCommand('outdent', selRowId), disabled: !perm.editRows || !selRowId || viewSorted },
+              { label: 'Move up', onSelect: () => selRowId && rowCommand('move-up', selRowId), disabled: !perm.editRows || !selRowId || viewSorted },
+              { label: 'Move down', onSelect: () => selRowId && rowCommand('move-down', selRowId), disabled: !perm.editRows || !selRowId || viewSorted },
+              { label: 'Expand all', onSelect: () => setCollapsed(new Set()), divider: true },
+              { label: 'Collapse all', onSelect: () => setCollapsed(new Set(hasChildren)) },
+              { label: 'Row details (comments, files, history)', onSelect: () => selRowId && openRow(selRowId), disabled: !selRowId, divider: true },
+              { label: selectedRows.size > 1 ? `Delete ${selectedRows.size} rows` : 'Delete row', onSelect: () => selRowId && rowCommand('delete', selRowId), disabled: !perm.editRows || !selRowId, danger: true, divider: true },
+            ]}
+          />
           <span className="divider" />
           <FormatToolbar
             current={(selected && data.cellFormats[selected.rowId]?.[selected.colId]) || NO_STYLE}
@@ -898,13 +898,10 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
           <button onClick={() => setCfOpen(true)} title="Highlight rows and cells automatically based on their values">
             Conditional formatting
           </button>
-          <span className="divider" />
-          <button onClick={() => selRowId && openRow(selRowId)} disabled={!selRowId}>
-            Row details
-          </button>
           {perm.editColumns && <button onClick={() => setColumnDialog({ column: null })}>+ Column</button>}
         </div>
       )}
+      </div>
       {view === 'grid' && (
         <div className="formula-bar">
           <span className="fx">ƒx</span>
@@ -1057,6 +1054,8 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
           onFreeze={() => freezeUpTo(colMenu.colId)}
           onHide={() => toggleHidden(colMenu.colId, true)}
           onMoveInView={colOverride ? (dir) => moveInView(colMenu.colId, dir) : undefined}
+          sortDir={activeSort.length === 1 && activeSort[0].columnId === colMenu.colId ? activeSort[0].direction : null}
+          onSort={(dir) => changeSort(dir ? [{ columnId: colMenu.colId, direction: dir }] : [])}
           onClose={() => setColMenu(null)}
         />
       )}

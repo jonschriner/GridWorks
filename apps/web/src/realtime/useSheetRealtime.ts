@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { SseParser, backoffDelay, type PresenceEvent, type PresenceUser, type SheetChangedEvent } from '@gridworks/shared';
-import { api, streamHeaders, writeActivity } from '../api';
+import { api, clientId, streamHeaders, writeActivity } from '../api';
 
 export type RealtimeStatus = 'connecting' | 'live' | 'reconnecting' | 'offline';
 
@@ -63,11 +63,17 @@ export function startSse(path: string, h: SseHandlers): () => void {
 interface Options {
   sheetId: string;
   me: string;
-  /** Fetches fresh sheet data and applies it only while `stillValid()` holds. */
-  refresh: (stillValid: () => boolean) => Promise<void>;
+  /** What changed, so the caller can fetch just those rows; `null` means refetch everything. */
+  refresh: (stillValid: () => boolean, changed: ChangedCells | null) => Promise<void>;
+}
+
+export interface ChangedCells {
+  rowIds: string[];
+  columnIds: string[];
 }
 
 const FLASH_MS = 1600;
+const MAX_DELTA_ROWS = 200;
 
 /** Live updates and presence for the open sheet. Never applies data while a local save is in flight. */
 export function useSheetRealtime({ sheetId, me, refresh }: Options) {
@@ -86,9 +92,18 @@ export function useSheetRealtime({ sheetId, me, refresh }: Options) {
   const sentCell = useRef<string>('null');
   const presenceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const runRef = useRef<() => void>(() => undefined);
+  const hint = useRef<{ rows: Set<string>; cols: Set<string> } | 'full'>({ rows: new Set(), cols: new Set() });
 
-  const scheduleRefresh = useCallback(() => {
+  const scheduleRefresh = useCallback((cells?: { rowId: string; columnId: string }[]) => {
     dirty.current = true;
+    if (!cells) hint.current = 'full';
+    else if (hint.current !== 'full') {
+      for (const c of cells) {
+        hint.current.rows.add(c.rowId);
+        hint.current.cols.add(c.columnId);
+      }
+      if (hint.current.rows.size > MAX_DELTA_ROWS) hint.current = 'full';
+    }
     if (!refreshTimer.current) refreshTimer.current = setTimeout(() => runRef.current(), 150);
   }, []);
 
@@ -100,12 +115,16 @@ export function useSheetRealtime({ sheetId, me, refresh }: Options) {
     }
     dirty.current = false;
     const startedAt = writeActivity.started;
+    const h = hint.current;
+    hint.current = { rows: new Set(), cols: new Set() };
+    const changed = h === 'full' || !h.rows.size ? null : { rowIds: [...h.rows], columnIds: [...h.cols] };
     try {
-      await refreshRef.current(() => writeActivity.started === startedAt && writeActivity.inFlight === 0);
+      await refreshRef.current(() => writeActivity.started === startedAt && writeActivity.inFlight === 0, changed);
       failures.current = 0;
     } catch {
       // Offline or server hiccup: keep retrying with backoff so the view still converges.
       dirty.current = true;
+      hint.current = 'full';
       refreshTimer.current = setTimeout(() => runRef.current(), backoffDelay(failures.current++, { baseMs: 1000, maxMs: 15000 }));
       return;
     }
@@ -156,14 +175,15 @@ export function useSheetRealtime({ sheetId, me, refresh }: Options) {
           setOthers((data as PresenceEvent).users.filter((u) => u.connectionId !== conn.current));
         } else if (event === 'change') {
           const ev = data as SheetChangedEvent;
-          // Our own writes are already applied locally.
-          if (ev.actor === me && ev.via !== 'update_request') return;
-          const keys = ev.changes.filter((c) => c.rowId && c.columnId && c.action === 'cell.update').map((c) => `${c.rowId}:${c.columnId}`);
+          // Our own writes are already applied locally; other tabs of the same user are not.
+          if (ev.origin && ev.origin === clientId) return;
+          const cellChanges = ev.changes.filter((c) => c.rowId && c.columnId && c.action === 'cell.update').map((c) => ({ rowId: c.rowId!, columnId: c.columnId! }));
+          const keys = cellChanges.map((c) => `${c.rowId}:${c.columnId}`);
           if (keys.length) {
             setFlash((f) => new Set([...f, ...keys]));
             timers.current.push(setTimeout(() => setFlash((f) => new Set([...f].filter((k) => !keys.includes(k)))), FLASH_MS));
           }
-          scheduleRefresh();
+          scheduleRefresh(!ev.truncated && cellChanges.length === ev.changes.length ? cellChanges : undefined);
         } else if (event === 'revoked') {
           setRevoked(true);
           setStatus('offline');

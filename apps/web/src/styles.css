@@ -97,6 +97,11 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px 14px; background: #fff; border-bottom: 1px solid var(--line); }
 .toolbar button { padding: 4px 9px; }
 .toolbar .divider { width: 1px; height: 20px; background: var(--line); margin: 0 6px; }
+.toolrow { display: flex; flex-wrap: wrap; align-items: center; background: #fff; border-bottom: 1px solid var(--line); }
+.toolrow .view-controls, .toolrow .toolbar { border-bottom: none; padding: 5px 8px; gap: 4px; }
+.toolrow .view-controls { padding-left: 14px; }
+.menu-divider { border: none; border-top: 1px solid var(--line); margin: 4px 0; }
+.popover button[role='menuitem'].danger { color: var(--danger); }
 .formula-bar { display: flex; align-items: center; gap: 8px; padding: 4px 14px; background: #fafbfc; border-bottom: 1px solid var(--line); }
 .formula-bar .fx { font-style: italic; color: var(--muted); font-weight: 600; }
 .formula-bar .cell-ref { min-width: 150px; color: var(--muted); font-size: 12px; }
@@ -141,7 +146,10 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .cell-error { color: var(--danger); font-weight: 600; font-size: 12px; }
 .cell-checkbox { margin: 0 auto; width: 15px; height: 15px; cursor: pointer; }
 .grid-empty { padding: 30px; color: var(--muted); }
-.grid-th .th-sort { border: none; background: none; padding: 0; font: inherit; text-align: left; cursor: pointer; color: inherit; }
+.grid-th .th-sortbtn { visibility: hidden; border: none; background: none; padding: 0 3px; font-size: 10px; color: var(--muted); cursor: pointer; }
+.grid-th:hover .th-sortbtn, .grid-th .th-sortbtn.active { visibility: visible; }
+.grid-th .th-sortbtn.active { color: var(--blue); }
+.grid-th .th-select { border: none; background: none; padding: 0; font: inherit; text-align: left; cursor: pointer; color: inherit; }
 .grid-th .sort-ind { margin-left: 4px; font-size: 9px; color: var(--blue); }
 .grid-row.dimmed .grid-td { color: var(--muted); font-weight: 400; background: #fafbfc; }
 .grid-td.find-hit { background: #fff3b0; }

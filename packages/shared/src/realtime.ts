@@ -14,6 +14,8 @@ export interface SheetChangedEvent {
   at: string;
   actor: string;
   via: string;
+  /** Client tab that made every write in this event (its x-gw-client header); that tab already has the result. */
+  origin?: string;
   changes: SheetChange[];
   /** True when more changes happened than are listed. Clients just refetch. */
   truncated: boolean;

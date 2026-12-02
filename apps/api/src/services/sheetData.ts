@@ -99,18 +99,20 @@ export async function loadRows(q: Queryable, sheetId: string, columns?: Column[]
 export async function loadRowsDelta(
   q: Queryable,
   sheetId: string,
-  o: { since: string; editedRowIds: string[]; editedColumnIds: string[] },
+  o: { since?: string; editedRowIds: string[]; editedColumnIds: string[] },
 ): Promise<RowDelta[] | null> {
   if (!o.editedRowIds.length) return [];
   const cols = await loadColumns(q, sheetId);
   const plan = planDeltaColumns(cols, o.editedColumnIds);
   if (!plan.ok) return null;
-  const written = await q.query<Record<string, unknown>>(
-    'SELECT id, parent_id, sort_order, cells, locked, updated_at FROM sheet_rows WHERE sheet_id = $1 AND (updated_at >= $2::timestamptz OR id = ANY($3::text[]))',
-    [sheetId, o.since, o.editedRowIds],
-  );
+  const written = o.since
+    ? await q.query<Record<string, unknown>>(
+        'SELECT id, parent_id, sort_order, cells, locked, updated_at FROM sheet_rows WHERE sheet_id = $1 AND (updated_at >= $2::timestamptz OR id = ANY($3::text[]))',
+        [sheetId, o.since, o.editedRowIds],
+      )
+    : await q.query<Record<string, unknown>>('SELECT id, parent_id, sort_order, cells, locked, updated_at FROM sheet_rows WHERE sheet_id = $1 AND id = ANY($2::text[])', [sheetId, o.editedRowIds]);
   const edited = new Set(o.editedRowIds);
-  if (written.length !== edited.size || written.some((r) => !edited.has(r.id as string))) return null;
+  if (o.since ? written.length !== edited.size || written.some((r) => !edited.has(r.id as string)) : written.length !== edited.size) return null;
   const withFormulas = await q.query(`SELECT 1 FROM sheet_rows WHERE sheet_id = $1 AND cells::text LIKE '%": "=%' LIMIT 1`, [sheetId]);
   if (withFormulas.length) return null;
   const rows = written.map((r) => ({ id: r.id as string, parentId: null, cells: json<Record<string, CellRaw>>(r.cells, {}) }));
