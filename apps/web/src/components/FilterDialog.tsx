@@ -29,7 +29,8 @@ interface Props {
   onClose: () => void;
   /** Use the filter for this session without saving it. */
   onApply: (definition: FilterDefinition) => void;
-  onSave: (name: string, shared: boolean, definition: FilterDefinition) => Promise<void>;
+  /** Omit to hide the save-as-named-filter section (used by reports and dashboards). */
+  onSave?: (name: string, shared: boolean, definition: FilterDefinition) => Promise<void>;
 }
 
 export function FilterDialog({ columns, contacts, initial, canShare, onClose, onApply, onSave }: Props) {
@@ -71,7 +72,7 @@ export function FilterDialog({ columns, contacts, initial, canShare, onClose, on
     setBusy(true);
     setError(null);
     try {
-      await onSave(name.trim(), shared, definition);
+      await onSave?.(name.trim(), shared, definition);
       onClose();
     } catch (e) {
       setError((e as Error).message);
@@ -130,7 +131,7 @@ export function FilterDialog({ columns, contacts, initial, canShare, onClose, on
       </label>
       <p className="muted small">Conditions with a missing value are ignored.</p>
 
-      <fieldset className="filter-save">
+      {onSave && <fieldset className="filter-save">
         <legend>Save this filter</legend>
         <label className="field">
           <span>Name</span>
@@ -143,15 +144,17 @@ export function FilterDialog({ columns, contacts, initial, canShare, onClose, on
           <input type="radio" name="filter-scope" checked={shared} disabled={!canShare} onChange={() => setShared(true)} /> Shared with everyone who can open this sheet
           {!canShare && <span className="muted small"> (editors and above)</span>}
         </label>
-      </fieldset>
+      </fieldset>}
       <ErrorNote error={error} />
       <div className="modal-actions">
         <button className="primary" onClick={apply} disabled={busy}>
           Apply
         </button>
-        <button onClick={save} disabled={busy}>
-          {initial.id ? 'Save changes & apply' : 'Save & apply'}
-        </button>
+        {onSave && (
+          <button onClick={save} disabled={busy}>
+            {initial.id ? 'Save changes & apply' : 'Save & apply'}
+          </button>
+        )}
         <span className="spacer" />
         <button onClick={onClose}>Cancel</button>
       </div>

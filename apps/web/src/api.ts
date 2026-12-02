@@ -45,7 +45,7 @@ export function setAuthHeaderProvider(fn: () => Promise<Record<string, string>>)
   headerProvider = fn;
 }
 
-async function request<T>(method: string, path: string, body?: unknown, opts: { auth?: boolean; headers?: Record<string, string> } = {}): Promise<T> {
+export async function request<T>(method: string, path: string, body?: unknown, opts: { auth?: boolean; headers?: Record<string, string> } = {}): Promise<T> {
   const headers: Record<string, string> = { ...(opts.headers ?? (opts.auth === false ? {} : await headerProvider())) };
   const init: RequestInit = { method, headers };
   if (body !== undefined) {
@@ -59,6 +59,8 @@ async function request<T>(method: string, path: string, body?: unknown, opts: { 
   if (!res.ok) throw new ApiError(res.status, data?.error ?? data?.message ?? res.statusText);
   return data as T;
 }
+
+export const authHeaders = () => headerProvider();
 
 const s = (id: string) => `/api/sheets/${encodeURIComponent(id)}`;
 
@@ -193,12 +195,12 @@ export const api = {
   },
   deleteAttachment: (id: string, attId: string) => request('DELETE', `${s(id)}/attachments/${attId}`),
 
-  shares: (scope: 'sheet' | 'workspace', id: string) => request<Share[]>('GET', `/api/${scope}s/${id}/shares`),
-  addShare: (scope: 'sheet' | 'workspace', id: string, body: { email: string; role: Role; expiresInDays: number | null; message?: string }) =>
+  shares: (scope: 'sheet' | 'workspace' | 'report' | 'dashboard', id: string) => request<Share[]>('GET', `/api/${scope}s/${id}/shares`),
+  addShare: (scope: 'sheet' | 'workspace' | 'report' | 'dashboard', id: string, body: { email: string; role: Role; expiresInDays: number | null; message?: string }) =>
     request<Share>('POST', `/api/${scope}s/${id}/shares`, body),
-  updateShare: (scope: 'sheet' | 'workspace', id: string, shareId: string, body: { role?: Role; expiresInDays?: number | null }) =>
+  updateShare: (scope: 'sheet' | 'workspace' | 'report' | 'dashboard', id: string, shareId: string, body: { role?: Role; expiresInDays?: number | null }) =>
     request<Share>('PATCH', `/api/${scope}s/${id}/shares/${shareId}`, body),
-  revokeShare: (scope: 'sheet' | 'workspace', id: string, shareId: string) => request('DELETE', `/api/${scope}s/${id}/shares/${shareId}`),
+  revokeShare: (scope: 'sheet' | 'workspace' | 'report' | 'dashboard', id: string, shareId: string) => request('DELETE', `/api/${scope}s/${id}/shares/${shareId}`),
 
   addSummaryField: (id: string, f: { name: string; type: ColumnType; options?: ColumnOptions; value?: unknown }) =>
     request<SummaryField[]>('POST', `${s(id)}/summary-fields`, f),
