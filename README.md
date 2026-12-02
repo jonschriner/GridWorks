@@ -208,6 +208,8 @@ POST   /api/sheets/:id/summary-fields            PATCH|DELETE …/summary-fields
 GET|POST /api/sheets/:id/shares                  PATCH|DELETE …/shares/:shareId
 GET    /api/sheets/:id/contacts
 POST   /api/sheets/:id/rows/:rowId/update-requests   GET /api/sheets/:id/update-requests   DELETE …/:rid
+GET|POST /api/sheets/:id/automations          GET|PATCH|DELETE …/automations/:ruleId  (editors+, audited)
+POST   /api/sheets/:id/automations/:ruleId/(enable|disable)   GET …/:ruleId/runs
 GET|POST /api/public/update-requests/:token      (no sign-in; token is the credential)
 ```
 
@@ -249,7 +251,24 @@ See `.env.example` for every variable. The important ones:
 | `EMAIL_DRIVER` | `console` | `console` logs emails and links; `graph` uses Microsoft Graph `sendMail` (app-only). |
 | `PUBLIC_BASE_URL` | `http://localhost:5173` | Base URL used in emailed links. |
 | `SEED_ON_EMPTY` | `true` in dev mode | Seed demo data into an empty DB at startup. |
+| `AUTOMATION_TIMEZONE` | `UTC` | Time zone in which date-based triggers read their time of day. |
+| `AUTOMATION_TICK_SECONDS` | `60` | How often the scheduler looks for due date triggers (`0` disables it). |
 
+---
+
+## Automations
+
+Smartsheet-style rules: **trigger → conditions → actions**, per sheet, managed from the **Automation** button in the sheet toolbar (internal editors and above).
+
+- **Triggers:** row added / changed / added or changed, with column conditions that can use previous → new transitions (*changes*, *changes to*, *changes from*, *changes to one of*), or a **date reached** (N days before/after a date column, at a time of day in `AUTOMATION_TIMEZONE`). Date triggers fire once per row and date: runs are claimed in `automation_runs` (unique on rule, row and trigger key), so restarts never double-fire.
+- **Actions:** alert (templated subject and message with `{{Column name}}`, recipients from contact columns or fixed addresses), request an update, change/clear cells, record a date or user, move or copy a row (within the sheet or to another sheet where the rule owner can edit), lock/unlock a row. Locked rows reject edits, deletes and moves from non-admins.
+- **Identity:** a rule runs as the person who last defined or enabled it, and access is re-checked on every run.
+- **Safety:** changes made by automations carry an origin marker, chains stop at depth 5 and a rule never re-enters itself in one chain. Failures never affect the user's own request; they are recorded in the rule's run history. Rules with unfinished parts can be saved but not enabled.
+- **Code:** model and evaluator in `packages/shared/src/automation.ts`; engine, actions, scheduler and store in `apps/api/src/services/automation/`; routes in `routes/automations.ts`; migration `002_automations.sql`.
+
+### Importing Smartsheet workflows
+
+After the importer has loaded `import_artifacts`, run `node apps/api/dist/automation-import-cli.js [--sheet <id>] [--owner <email>] [--dry-run] [--report file.json]`. It converts the captured workflow text into **disabled** rules and reports converted / partial / unconvertible counts; nothing is dropped silently. The Smartsheet UI capture has no action parameters (which cell, value, destination, message), so imported rules are drafts that list what a person must fill in. Groups of near-identical rules (for example one per operating company) are reported as routing-table candidates. The report names sheets and rules: keep it out of version control.
 ---
 
 ## Deploying to Azure
@@ -385,7 +404,7 @@ Everything else follows the requested stack: Node 20+, Fastify, `pg` with plain 
 ## Next steps
 
 1. **Smartsheet API importer.** Map workspaces, sheets, columns (including formulas), the row hierarchy, contacts, comments, attachments and shares into this schema. Flag the 66 % of outside shares that had share/admin rights and down-map them to Editor. Do a dry run with a policy report first.
-2. **Automation rules engine** (when X changes → notify, request update, move/copy row, lock row, record date) on top of the audit stream.
+2. ~~**Automation rules engine**~~ Done: see [Automations](#automations). Remaining: Smartsheet approval requests, generated documents, digest alerts and attachment/comment triggers.
 3. **Forms builder**, starting with the **31 published Smartsheet forms**: public or authenticated forms that append rows, with field mapping and an optional captcha.
 4. **Reports and dashboards:** cross-sheet reports, charts, and dashboard widgets including summary fields.
 5. **Conditional formatting** (row and cell rules) plus cell-level formats.
