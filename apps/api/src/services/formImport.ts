@@ -18,76 +18,168 @@ const labelKey = (v: string) => v.trim().replace(/\s+/g, ' ').toLowerCase();
 const OPS = new Map<string, FormOperator>([['is', 'is'], ['is not', 'is-not'], ['is blank', 'is-blank'], ['is not blank', 'is-not-blank'],
   ['is any of', 'is-any-of'], ['has any of', 'has-any-of'], ['has all of', 'has-all-of'], ['contains', 'contains']]);
 
-// Commas can be part of a single label or choice. Only accept an unambiguous complete partition.
-function splitKnown(value: string, candidates: string[]): string[] | null {
-  const key = labelKey(value);
-  const byKey = new Map(candidates.map((c) => [labelKey(c), c]));
-  const words = key.split(/,\s*/);
-  if (words.length > FORM_LIMITS.elements) return null;
-  const paths = new Map<number, string[][]>([[words.length, [[]]]]);
-  for (let i = words.length - 1; i >= 0; i--) {
+const aliasKey = (label: string) => labelKey(label).replace(/[^\p{L}\p{N}]+/gu, '');
+const commaKey = (label: string) => labelKey(label).replace(/\s*,\s*/g, ',');
+const CHROME = new Set(['no logic icon', 'empty logic icon', 'add logic', 'learn more', 'expand kebab menu', 'edit rule', 'delete rule', 'add']);
+
+type Failure = 'capture_missing_parts' | 'malformed_clause' | 'unsupported_operator' | 'unsupported_action' |
+  'source_not_captured' | 'source_ambiguous' | 'source_unmapped' | 'source_not_input' | 'invalid_operand' | 'contact_identity_not_captured' |
+  'target_not_captured' | 'target_layout_identity_missing' | 'target_layout_ambiguous' | 'target_label_ambiguous' |
+  'target_unmapped' | 'target_list_ambiguous' | 'cycle' | 'rule_limit';
+type CountsByReason = Partial<Record<Failure, number>>;
+type CapturedField = { id: string; label: string; element?: FormElement; layout?: 'Heading' | 'Divider' | 'File Upload' };
+type RawCondition = { label: string; operator: FormOperator; operand?: string };
+type ParsedClause = { conditions: RawCondition[]; match: 'all' | 'any'; action: 'show' | 'hide'; targets: string };
+
+// A comma can separate targets or be part of a label. Keep up to two complete partitions to detect ambiguity.
+function splitKnown(value: string, candidates: Iterable<string>): string[][] {
+  const tokens = commaKey(value).split(',');
+  if (tokens.length > FORM_LIMITS.elements) return [];
+  const known = new Set(candidates);
+  const paths = new Map<number, string[][]>([[tokens.length, [[]]]]);
+  for (let i = tokens.length - 1; i >= 0; i--) {
     const found: string[][] = [];
-    for (let j = i + 1; j <= words.length && found.length < 2; j++) {
-      const token = words.slice(i, j).join(', ');
-      const original = byKey.get(token) ?? byKey.get(token.replace(/, /g, ','));
-      if (original !== undefined) for (const tail of paths.get(j) ?? []) found.push([original, ...tail]);
+    for (let j = i + 1; j <= tokens.length && found.length < 2; j++) {
+      const token = tokens.slice(i, j).join(',');
+      if (!known.has(token)) continue;
+      for (const tail of paths.get(j) ?? []) {
+        found.push([token, ...tail]);
+        if (found.length === 2) break;
+      }
     }
     paths.set(i, found);
   }
-  const answers = paths.get(0);
-  return answers?.length === 1 ? answers[0] : null;
+  return paths.get(0) ?? [];
 }
 
 function operand(field: FormInput, operator: FormOperator, raw: string): FormValue | undefined {
+  if (!raw) return undefined;
+  if (operator === 'contains') return field.kind === 'text' || field.kind === 'textarea' ? raw : undefined;
   const many = operator.endsWith('-of');
-  if (operator === 'contains') return raw || undefined;
-  if (many && field.options?.length) return splitKnown(raw, field.options) ?? undefined;
-  if (many) return raw ? raw.split(/,\s*/) : undefined;
+  const arrayField = field.kind === 'multi-select' || field.kind === 'multi-contact';
+  if (field.options) {
+    const byKey = new Map<string, string[]>();
+    for (const choice of field.options) {
+      const key = commaKey(choice);
+      byKey.set(key, [...(byKey.get(key) ?? []), choice]);
+    }
+    if (!many && !arrayField) {
+      if (field.options.includes(raw)) return raw;
+      const candidates = byKey.get(commaKey(raw));
+      return candidates?.length === 1 ? candidates[0] : undefined;
+    }
+    const partitions = splitKnown(raw, byKey.keys());
+    if (partitions.length !== 1) return undefined;
+    const values = partitions[0].map((key) => {
+      const options = byKey.get(key) ?? [];
+      return options.length === 1 ? options[0] : undefined;
+    });
+    return values.every((v): v is string => v !== undefined) ? [...new Set(values)] : undefined;
+  }
+  if (many || arrayField) return [...new Set(raw.split(/,\s*/))];
   if (field.kind === 'number' || field.kind === 'percent') {
-    const pattern = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)%?$/;
-    if (!pattern.test(raw)) return undefined;
+    if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)%?$/.test(raw)) return undefined;
     const n = Number(raw.replace(/%$/, '')) / (raw.endsWith('%') ? 100 : 1);
     return Number.isFinite(n) ? n : undefined;
   }
   if (field.kind === 'checkbox') return /^(true|checked|yes)$/i.test(raw) ? true : /^(false|unchecked|no)$/i.test(raw) ? false : undefined;
-  if (field.kind === 'multi-select' || field.kind === 'multi-contact') {
-    const values = field.options ? splitKnown(raw, field.options) : raw.split(/,\s*/);
-    return values ?? undefined;
-  }
-  return raw || undefined;
+  return raw;
 }
 
-function convertRule(parts: string[], lookup: (label: string) => FormElement | undefined, targetLabels: string[]): FormRule | null {
-  const then = parts.indexOf('then');
-  const action = parts[then + 1];
-  if (then < 3 || (action !== 'show' && action !== 'hide') || !parts[then + 2]) return null;
-  const labels = splitKnown(parts[then + 2], targetLabels);
-  if (!labels) return null;
-  const targets = labels.map((x) => lookup(x)?.id);
-  if (!targets.every((x): x is string => x !== undefined) || new Set(targets).size !== targets.length) return null;
-  const conditions: FormCondition[] = [];
-  let join: string | undefined;
-  for (let i = 1; i < then;) {
-    const field = lookup(parts[i++]);
-    const operator = OPS.get(parts[i++]);
-    if (!field || !isFormInput(field) || !operator) return null;
-    const takesValue = operator !== 'is-blank' && operator !== 'is-not-blank';
-    const value = takesValue ? operand(field, operator, parts[i++] ?? '') : undefined;
-    if (takesValue && value === undefined) return null;
-    conditions.push({ fieldId: field.id, operator, value });
-    if (i < then) {
-      const next = parts[i++].toLowerCase();
-      if ((next !== 'and' && next !== 'or') || (join && next !== join) || i === then) return null;
+function parseRules(parts: string[]): (ParsedClause | Failure)[] {
+  const results: (ParsedClause | Failure)[] = [];
+  const token = (i: number) => labelKey(parts[i] ?? '');
+  const skipChrome = (i: number) => {
+    while (CHROME.has(token(i))) i++;
+    return i;
+  };
+  for (let i = 0; i < parts.length;) {
+    if (token(i++) !== 'when') continue;
+    const conditions: RawCondition[] = [];
+    let join: 'and' | 'or' | undefined;
+    let failure: Failure | undefined;
+    while (true) {
+      const label = parts[i++];
+      i = skipChrome(i);
+      const operator = OPS.get(token(i++));
+      if (!label || !operator) { failure = label && parts[i - 1] ? 'unsupported_operator' : 'malformed_clause'; break; }
+      const takesValue = operator !== 'is-blank' && operator !== 'is-not-blank';
+      const value = takesValue ? parts[i++] : undefined;
+      if (takesValue && !value) { failure = 'malformed_clause'; break; }
+      conditions.push({ label, operator, operand: value });
+      i = skipChrome(i);
+      const next = token(i);
+      if (next === 'then') { i++; break; }
+      if ((next !== 'and' && next !== 'or') || (join && join !== next)) { failure = 'malformed_clause'; break; }
       join = next;
+      i++;
     }
+    if (failure) { results.push(failure); continue; }
+    i = skipChrome(i);
+    const action = token(i++);
+    if (action !== 'show' && action !== 'hide') { results.push('unsupported_action'); continue; }
+    const targets = parts[i++];
+    if (!targets) { results.push('malformed_clause'); continue; }
+    results.push({ conditions, match: join === 'or' ? 'any' : 'all', action, targets });
   }
-  return { match: join === 'or' ? 'any' : 'all', action, targets, conditions };
+  return results;
+}
+
+function convertRule(raw: ParsedClause, fields: CapturedField[]): FormRule | Failure {
+  const conditions: FormCondition[] = [];
+  for (const c of raw.conditions) {
+    const candidates = fields.filter((f) => labelKey(f.label) === labelKey(c.label));
+    if (!candidates.length) return 'source_not_captured';
+    if (candidates.length > 1) return 'source_ambiguous';
+    const field = candidates[0].element;
+    if (!field) return 'source_unmapped';
+    if (!isFormInput(field)) return 'source_not_input';
+    const value = c.operand === undefined ? undefined : operand(field, c.operator, c.operand);
+    if (c.operand !== undefined && value === undefined) return 'invalid_operand';
+    if (value !== undefined) {
+      const many = c.operator.endsWith('-of');
+      const valid = many ? Array.isArray(value) && value.length <= FORM_LIMITS.selections && value.every((v) => v.trim() &&
+        validFormValue(field, field.kind === 'multi-select' || field.kind === 'multi-contact' ? [v] : v)) : validFormValue(field, value);
+      if (!valid) return field.kind === 'contact' || field.kind === 'multi-contact' ? 'contact_identity_not_captured' : 'invalid_operand';
+    }
+    conditions.push({ fieldId: field.id, operator: c.operator, value });
+  }
+  const aliases = new Map<string, Map<string, CapturedField>>();
+  function register(label: string, f: CapturedField) {
+    if (!label) return;
+    const key = commaKey(label);
+    const group = aliases.get(key) ?? new Map();
+    group.set(f.id, f);
+    aliases.set(key, group);
+  }
+  for (const f of fields) {
+    register(f.label, f);
+    if (f.layout) register(f.layout, f);
+  }
+  const targetLists = splitKnown(raw.targets, aliases.keys());
+  if (targetLists.length > 1) return 'target_list_ambiguous';
+  if (!targetLists.length) return /(?:^|,)\s*(?:divider|heading)(?:-|\s)/i.test(raw.targets) ? 'target_layout_identity_missing' : 'target_not_captured';
+  const targets = new Set<string>();
+  for (const label of targetLists[0]) {
+    const group = aliases.get(label)!;
+    if (group.size > 1) return [...group.values()].every((f) => f.layout) ? 'target_layout_ambiguous' : 'target_label_ambiguous';
+    const field = group.values().next().value?.element;
+    if (!field) return 'target_unmapped';
+    targets.add(field.id);
+  }
+  return { match: raw.match, conditions, action: raw.action, targets: [...targets].sort() };
 }
 
 export function convertCapturedForms(payload: unknown, columns: Column[]) {
   const data = asObject(payload);
   const counts = emptyCounts();
   const forms: { key: string; draft: FormDraft }[] = [];
+  const ruleFailures: CountsByReason = {};
+  let duplicateRuleCaptures = 0;
+  const failRule = (reason: Failure) => {
+    ruleFailures[reason] = (ruleFailures[reason] ?? 0) + 1;
+    counts.rulesUnconvertible++;
+  };
   const listings = list(data?.forms);
   const definitions = list(data?.definitions ?? data?.form_definitions);
   const seen = new Set<number>();
@@ -100,20 +192,17 @@ export function convertCapturedForms(payload: unknown, columns: Column[]) {
     if (!name || !Array.isArray(source?.fields) || !source.fields.length) { counts.formsUnconvertible++; continue; }
     const definition: FormDraft['definition'] = { elements: [], rules: [] };
     const draft: FormDraft = { name, definition, active: false, settings: { ...DEFAULT_FORM_SETTINGS } };
-    const ofLabel = new Map<string, FormElement | null>();
-    const capturedLabels = new Set<string>();
+    const fields: CapturedField[] = [];
     const mapped = new Set<string>();
-    const register = (label: string, element?: FormElement) => {
-      capturedLabels.add(label);
-      const key = labelKey(label);
-      ofLabel.set(key, ofLabel.has(key) ? null : element ?? null);
-    };
+    const reservedLabels = new Set(source.fields.map((f) => labelKey(text(asObject(f)?.label))));
     const before = counts.fieldsUnconvertible + counts.rulesUnconvertible + counts.settingsUnconvertible;
     for (const [fieldIndex, rawField] of source.fields.entries()) {
       const f = asObject(rawField);
       const kinds = typeof f?.kind === 'string' ? [f.kind] : strings(f?.kind);
       const heading = text(f?.heading);
       const label = text(f?.label) || heading;
+      const logicLabel = text(f?.logic_label ?? f?.logicLabel) || label;
+      const columnLabel = text(f?.column_label ?? f?.columnLabel) || text(f?.label);
       const description = text(f?.description);
       const id = 'field-' + fieldIndex;
       const base = { id, label, description: description && description !== label ? description : undefined };
@@ -124,7 +213,9 @@ export function convertCapturedForms(payload: unknown, columns: Column[]) {
       } else if (kinds.includes('browse-button') || strings(f?.input).includes('input:file')) {
         element = { ...base, label: label || 'Attachments', kind: 'file', required: f?.required === true };
       } else if (label) {
-        const matching = columns.filter((c) => labelKey(c.name) === labelKey(label));
+        const exact = columns.filter((c) => labelKey(c.name) === labelKey(columnLabel));
+        const alias = aliasKey(columnLabel);
+        const matching = exact.length || !alias ? exact : columns.filter((c) => !reservedLabels.has(labelKey(c.name)) && aliasKey(c.name) === alias);
         const [column] = matching;
         if (matching.length === 1 && !mapped.has(column.id)) {
           const capturedKind = kinds.join(',');
@@ -148,36 +239,39 @@ export function convertCapturedForms(payload: unknown, columns: Column[]) {
           }
         }
       }
-      if (!element || definition.elements.length >= FORM_LIMITS.elements) counts.fieldsUnconvertible++;
-      else { counts.fieldsConverted++; definition.elements.push(element); }
-      if (label) register(label, element);
-      if (element?.kind === 'divider') register('Divider', element);
-      if ((element?.kind === 'heading' || element?.kind === 'description' || kinds.includes('heading_title')) && labelKey(label) !== 'heading') register('Heading', element);
+      if (!element || definition.elements.length >= FORM_LIMITS.elements) {
+        counts.fieldsUnconvertible++;
+        element = undefined;
+      } else { counts.fieldsConverted++; definition.elements.push(element); }
+      const layout = f?.is_divider === true ? 'Divider' : heading || kinds.includes('heading_title') || kinds.includes('heading_description') ? 'Heading' :
+        element?.kind === 'file' ? 'File Upload' : undefined;
+      fields.push({ id, label: logicLabel, element, layout });
     }
+    const seenCaptures = new Set<string>();
+    const seenRules = new Set<string>();
     for (const rawField of source.fields) {
       const f = asObject(rawField);
-      const captured = list(f?.logic_rules);
-      // A logic badge can identify a target; an empty captured rule array is not a missing source rule.
-      if (f?.has_logic === true && !Array.isArray(f.logic_rules)) counts.rulesUnconvertible++;
-      for (const rawRule of captured) {
-        const parts = strings(asObject(rawRule)?.parts);
-        const starts = parts.flatMap((s, i) => s === 'When' && OPS.has(parts[i + 2]) ? [i] : []);
-        if (!starts.length) { counts.rulesUnconvertible++; continue; }
-        let clauses = 0;
-        for (const [i, start] of starts.entries()) {
-          const segment = parts.slice(start, starts[i + 1]);
-          clauses += segment.filter((p, i) => p === 'then' && ['show', 'hide'].includes(segment[i + 1])).length;
-          const rule = convertRule(segment, (s) => ofLabel.get(labelKey(s)) ?? undefined, [...capturedLabels]);
-          if (rule && definition.rules.length < FORM_LIMITS.rules) {
-            definition.rules.push(rule);
-            try {
-              if (!formLogicOrder(definition)) throw new Error('Cycle');
-              parseFormDraft({ ...draft, definition: { elements: definition.elements, rules: [rule] } }, columns);
-              counts.rulesConverted++;
-            } catch { definition.rules.pop(); counts.rulesUnconvertible++; }
-          } else counts.rulesUnconvertible++;
+      if (f?.has_logic === true && !Array.isArray(f.logic_rules)) failRule('capture_missing_parts');
+      for (const record of list(f?.logic_rules)) {
+        const parts = strings(asObject(record)?.parts).map(text).filter(Boolean);
+        // Unlike the concatenated display text, parts retain operand and target boundaries.
+        const clauses = parseRules(parts);
+        if (!clauses.length) { failRule('capture_missing_parts'); continue; }
+        for (const clause of clauses) {
+          if (typeof clause === 'string') { failRule(clause); continue; }
+          const capturedKey = JSON.stringify([clause.match, clause.conditions.map((c) => [labelKey(c.label), c.operator, c.operand]), clause.action, commaKey(clause.targets)]);
+          if (seenCaptures.has(capturedKey)) { duplicateRuleCaptures++; continue; }
+          seenCaptures.add(capturedKey);
+          const rule = convertRule(clause, fields);
+          if (typeof rule === 'string') { failRule(rule); continue; }
+          const ruleKey = JSON.stringify([rule.match, rule.conditions.map((c) => JSON.stringify([c.fieldId, c.operator, Array.isArray(c.value) ? [...c.value].sort() : c.value])).sort(), rule.action, rule.targets]);
+          if (seenRules.has(ruleKey)) { duplicateRuleCaptures++; continue; }
+          seenRules.add(ruleKey);
+          if (definition.rules.length >= FORM_LIMITS.rules || rule.conditions.length > FORM_LIMITS.conditions) { failRule('rule_limit'); continue; }
+          definition.rules.push(rule);
+          if (!formLogicOrder(definition)) { definition.rules.pop(); failRule('cycle'); continue; }
+          counts.rulesConverted++;
         }
-        counts.rulesUnconvertible += Math.max(0, clauses - starts.length);
       }
     }
     const settings = asObject(source.settings);
@@ -186,12 +280,23 @@ export function convertCapturedForms(payload: unknown, columns: Column[]) {
     if (input('accessLevelAnyLoggedInUser')?.checked === true) draft.settings.access = 'internal';
     if (input('enableCaptcha')?.checked === true) draft.settings.captcha = true;
     if (input('emailConfirmation')?.checked === true) draft.settings.submitterCopy = true;
-    const confirmation = text(input('message_tarea')?.value ?? input('reload_tarea')?.value);
-    if (confirmation) draft.settings.confirmation = confirmation;
-    if (input('select-confirmation')?.value === 'RELOAD') counts.settingsUnconvertible++;
-    if (input('emailConfirmation')?.checked === true && text(input('emailConfirmationMessage')?.value)) counts.settingsUnconvertible++;
-    const redirect = text(input('redirect_tarea')?.value);
-    if (redirect) draft.settings.redirectUrl = redirect;
+    const mode = input('select-confirmation')?.value;
+    const confirmation = text(input(mode === 'RELOAD' ? 'reload_tarea' : 'message_tarea')?.value);
+    const copyMessage = draft.settings.submitterCopy ? text(input('emailConfirmationMessage')?.value) : '';
+    const validText = (message: string) => message.length <= FORM_LIMITS.text && !message.includes('\0');
+    if (confirmation && validText(confirmation)) draft.settings.confirmation = confirmation;
+    else if (confirmation) counts.settingsUnconvertible++;
+    if (copyMessage && validText(copyMessage)) draft.settings.submitterCopyMessage = copyMessage;
+    else if (copyMessage) counts.settingsUnconvertible++;
+    if (mode === 'RELOAD') draft.settings.reloadAfterSubmit = true;
+    else if (mode === 'REDIRECT') {
+      try {
+        const redirect = text(input('redirect_tarea')?.value);
+        const url = new URL(redirect);
+        if (redirect.length > 2000 || url.protocol !== 'https:' || url.username || url.password) throw new Error('Invalid redirect');
+        draft.settings.redirectUrl = redirect;
+      } catch { counts.settingsUnconvertible++; }
+    } else if (mode !== undefined && mode !== 'MESSAGE') counts.settingsUnconvertible++;
     try {
       if (!definition.elements.length) throw new Error('No mapped elements');
       forms.push({ key: text(source.form_id) || String(index), draft: parseFormDraft(draft, columns) });
@@ -200,5 +305,5 @@ export function convertCapturedForms(payload: unknown, columns: Column[]) {
     } catch { counts.formsUnconvertible++; }
   }
   counts.formsUnconvertible += listings.filter((_, i) => !seen.has(i)).length;
-  return { forms, counts };
+  return { forms, counts, ruleFailures, duplicateRuleCaptures };
 }

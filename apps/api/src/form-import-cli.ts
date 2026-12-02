@@ -9,13 +9,17 @@ async function run(db: Db, dryRun: boolean) {
   const counts = emptyCounts();
   let artifacts = 0;
   let inserted = 0;
+  let duplicateRuleCaptures = 0;
+  const ruleFailures: Record<string, number> = {};
   const [table] = await db.query<{ exists: boolean }>("SELECT to_regclass('import_artifacts') IS NOT NULL AS exists");
   if (table.exists) {
     const rows = await db.query<{ id: string; sheet_id: string | null; payload: unknown }>("SELECT id, sheet_id, payload FROM import_artifacts WHERE kind = 'forms' ORDER BY id");
     artifacts = rows.length;
     for (const a of rows) {
-      const { forms, counts: result } = convertCapturedForms(a.payload, a.sheet_id ? await loadColumns(db, a.sheet_id) : []);
+      const { forms, counts: result, ruleFailures: failures, duplicateRuleCaptures: duplicates } = convertCapturedForms(a.payload, a.sheet_id ? await loadColumns(db, a.sheet_id) : []);
       for (const key of Object.keys(counts) as (keyof ConversionCounts)[]) counts[key] += result[key];
+      duplicateRuleCaptures += duplicates;
+      for (const [reason, count] of Object.entries(failures)) ruleFailures[reason] = (ruleFailures[reason] ?? 0) + count;
       if (!a.sheet_id) {
         counts.formsConverted -= forms.length;
         counts.formsUnconvertible += forms.length;
@@ -30,7 +34,7 @@ async function run(db: Db, dryRun: boolean) {
       }
     }
   }
-  console.log(JSON.stringify({ artifacts, ...counts, inserted }));
+  console.log(JSON.stringify({ artifacts, ...counts, duplicateRuleCaptures, ruleFailures, inserted }));
 }
 
 loadDotEnv();
