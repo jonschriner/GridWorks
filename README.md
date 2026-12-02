@@ -199,6 +199,9 @@ POST   /api/sheets/:id/rows {position: above|below|child|top|bottom, anchorRowId
 PATCH  /api/sheets/:id/rows/:rowId {cells}       DELETE …/rows/:rowId (deletes subtree)
 POST   /api/sheets/:id/rows/:rowId/(indent|outdent|move-up|move-down)
 POST   /api/sheets/:id/rows/:rowId/move {parentId, index}
+POST   /api/sheets/:id/sort {keys}               permanent sort (editor+), siblings only, max 3 keys
+GET|POST /api/sheets/:id/filters                  saved filters: shared + your own; shared needs editor+
+PATCH|DELETE /api/sheets/:id/filters/:filterId
 GET    /api/sheets/:id/history?rowId=&columnId=
 GET|POST /api/sheets/:id/rows/:rowId/comments    DELETE /api/sheets/:id/comments/:cid
 GET    /api/sheets/:id/rows/:rowId/attachments
@@ -225,6 +228,7 @@ Errors are JSON `{ "error": "...", "code": "..." }` with 400/401/403/404/409/410
   - Expand/collapse parents, collapse all and expand all.
   - Column dialog: add, rename, change type, dropdown options, formula, move left/right, make primary, delete. Columns can be resized.
   - Formula bar.
+- **Filter, sort and find:** the Filter menu builds multi-condition filters (AND/OR; text, number, date, checkbox and contact conditions) with "Show parent rows of matches", and shows an active-filter pill with a row count and one-click clear. Filters can be saved per sheet as personal or shared (editors and above). Sort works on up to three levels via the Sort dialog or by clicking a column header; it sorts siblings within their parent and is a view-only change unless an editor chooses "Apply sort permanently". Ctrl+F opens in-grid find with next/previous, match count and case option. Gantt and Card views use the filtered rows. Pure logic lives in `packages/shared/src/{filter,sort,find}.ts`.
 - **Gantt:** pick the start and end columns (saved per sheet) and zoom to days, weeks or months. It's a plain SVG: parents are summary bars, zero-length tasks are milestones, % complete fills the bar, and there's a today line. It respects the grid's collapsed rows.
 - **Card:** lanes grouped by a dropdown column. Drag a card to another lane to change its value; editors only.
 - **Row panel:** comments, attachments (upload/download/delete), cell or row **history**, and **Request update**.
