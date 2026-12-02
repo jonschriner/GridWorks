@@ -67,6 +67,7 @@ const CAPABILITY_TEXT: Record<Capability, string> = {
   editRows: 'add, delete or move rows',
   attach: 'manage attachments',
   sendUpdateRequest: 'send update requests',
+  manageForms: 'manage intake forms',
   editColumns: 'change columns',
   editSummaryDefinitions: 'change summary field definitions',
   renameSheet: 'rename this sheet',

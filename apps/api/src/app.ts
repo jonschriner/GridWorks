@@ -2,6 +2,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import type { AppContext } from './context.js';
 import { HttpError } from './errors.js';
 import { collabRoutes } from './routes/collab.js';
+import { formRoutes, type FormRouteOptions } from './routes/forms.js';
 import { metaRoutes } from './routes/meta.js';
 import { shareRoutes } from './routes/shares.js';
 import { sheetRoutes } from './routes/sheets.js';
@@ -12,11 +13,14 @@ import { staticHandler } from './static.js';
 const PUBLIC_PREFIXES = ['/api/health', '/api/config', '/api/public/', '/api/dev/users'];
 
 export interface BuildOptions {
+  forms?: FormRouteOptions;
   logger?: boolean | { level: string };
 }
 
 export async function buildApp(ctx: AppContext, opts: BuildOptions = {}): Promise<FastifyInstance> {
-  const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 2 * 1024 * 1024, trustProxy: true, maxParamLength: 500 });
+  const app = Fastify({ logger: opts.logger ? { ...(typeof opts.logger === 'object' ? opts.logger : {}), serializers: {
+    req: (req) => ({ method: req.method, url: req.url?.startsWith('/api/public/forms/') || req.url?.startsWith('/forms/') ? '/forms/[redacted]' : req.url }),
+  } } : false, bodyLimit: 2 * 1024 * 1024, trustProxy: ctx.cfg.trustedProxies?.length ? ctx.cfg.trustedProxies : false, maxParamLength: 500 });
 
   app.decorateRequest('user', null);
 
@@ -56,6 +60,7 @@ export async function buildApp(ctx: AppContext, opts: BuildOptions = {}): Promis
   shareRoutes(app, ctx);
   collabRoutes(app, ctx);
   updateRequestRoutes(app, ctx);
+  formRoutes(app, ctx, opts.forms);
 
   app.setNotFoundHandler(staticHandler(ctx.cfg.webDistDir));
   return app;

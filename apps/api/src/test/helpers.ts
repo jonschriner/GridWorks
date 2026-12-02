@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import type { FastifyInstance } from 'fastify';
 import type { Column, Row, SheetPayload } from '@gridworks/shared';
-import { buildApp } from '../app.js';
+import { buildApp, type BuildOptions } from '../app.js';
 import { createContext } from '../bootstrap.js';
 import { loadConfig } from '../config.js';
 import type { ConsoleEmailSender } from '../email/index.js';
@@ -41,7 +41,7 @@ export interface Res {
   json<T = any>(): T;
 }
 
-export async function setup(): Promise<TestEnv> {
+export async function setup(options?: BuildOptions): Promise<TestEnv> {
   const dir = fileURLToPath(new URL(`../../.test-data/${randomUUID()}/`, import.meta.url));
   await mkdir(dir, { recursive: true });
   const cfg = loadConfig({
@@ -54,7 +54,7 @@ export async function setup(): Promise<TestEnv> {
     WEB_DIST_DIR: dir,
   });
   const ctx = await createContext(cfg, () => {});
-  const app = await buildApp(ctx);
+  const app = await buildApp(ctx, options);
   const as = (email: string | null): Client => {
     const headers = (extra: Record<string, string> = {}) => (email ? { 'x-dev-user': email, ...extra } : extra);
     return {

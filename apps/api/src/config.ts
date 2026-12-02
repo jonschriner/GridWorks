@@ -41,6 +41,8 @@ export interface Config {
   webDistDir: string;
   logLevel: string;
   maxUploadBytes: number;
+  trustedProxies?: string[];
+  formCaptcha?: { siteKey: string; secret: string };
 }
 
 const list = (v: string | undefined, d: string[]) =>
@@ -79,6 +81,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (authMode === 'oidc' && secret.length < 32) {
     throw new Error('UPDATE_REQUEST_SECRET must be set (>= 32 chars) when AUTH_MODE=oidc');
   }
+  const captchaSiteKey = env.FORM_TURNSTILE_SITE_KEY;
+  const captchaSecret = env.FORM_TURNSTILE_SECRET;
+  if (Boolean(captchaSiteKey) !== Boolean(captchaSecret)) throw new Error('Set both FORM_TURNSTILE_SITE_KEY and FORM_TURNSTILE_SECRET.');
   const defaultWebDist = fileURLToPath(new URL('../../web/dist/', import.meta.url));
   return {
     port,
@@ -108,6 +113,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     oidc,
     webDistDir: env.WEB_DIST_DIR ?? defaultWebDist,
     logLevel: env.LOG_LEVEL ?? 'info',
+    trustedProxies: list(env.TRUSTED_PROXY_CIDRS, []),
+    formCaptcha: captchaSiteKey && captchaSecret ? { siteKey: captchaSiteKey, secret: captchaSecret } : undefined,
     maxUploadBytes: Number(env.MAX_UPLOAD_MB ?? 50) * 1024 * 1024,
   };
 }
