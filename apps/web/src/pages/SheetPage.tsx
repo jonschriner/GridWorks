@@ -3,6 +3,7 @@ import { can, type Column, type Me, type Row, type SheetPayload, type SheetSetti
 import { api, type Contact } from '../api';
 import { CardView } from '../components/CardView';
 import { ColumnDialog } from '../components/ColumnDialog';
+import { FormBuilder } from '../components/FormBuilder';
 import { GanttView } from '../components/GanttView';
 import { Grid, type RowCommand, type Selection } from '../components/Grid';
 import { RowPanel } from '../components/RowPanel';
@@ -23,6 +24,7 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
   const [panel, setPanel] = useState<'row' | 'summary' | null>(null);
   const [panelRowId, setPanelRowId] = useState<string | null>(null);
   const [columnDialog, setColumnDialog] = useState<{ column: Column | null } | null>(null);
+  const [formsOpen, setFormsOpen] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [formulaText, setFormulaText] = useState('');
@@ -204,6 +206,7 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
             </button>
           ))}
         </div>
+        {can(role, userType, 'manageForms') && <button onClick={() => setFormsOpen(true)}>Forms</button>}
         <button onClick={() => setPanel(panel === 'summary' ? null : 'summary')}>Summary</button>
         <button className="primary" onClick={() => setSharing(true)}>
           Share
@@ -356,6 +359,7 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
           {toast}
         </div>
       )}
+      {formsOpen && can(role, userType, 'manageForms') && <FormBuilder sheetId={sheetId} columns={columns} onClose={() => setFormsOpen(false)} />}
       {columnDialog && (
         <ColumnDialog
           column={columnDialog.column}

@@ -6,6 +6,10 @@ import type {
   ColumnOptions,
   ColumnType,
   Comment,
+  FormDraft,
+  FormRecord,
+  FormSubmission,
+  PublicForm,
   Me,
   Role,
   Row,
@@ -31,8 +35,8 @@ export function setAuthHeaderProvider(fn: () => Promise<Record<string, string>>)
   headerProvider = fn;
 }
 
-async function request<T>(method: string, path: string, body?: unknown, opts: { auth?: boolean } = {}): Promise<T> {
-  const headers: Record<string, string> = opts.auth === false ? {} : await headerProvider();
+async function request<T>(method: string, path: string, body?: unknown, opts: { auth?: boolean; headers?: Record<string, string> } = {}): Promise<T> {
+  const headers: Record<string, string> = { ...(opts.headers ?? (opts.auth === false ? {} : await headerProvider())) };
   const init: RequestInit = { method, headers };
   if (body !== undefined) {
     headers['content-type'] = 'application/json';
@@ -81,6 +85,14 @@ export interface PublicUpdateRequest {
 }
 
 export const api = {
+  forms: (sheetId: string) => request<FormRecord[]>('GET', s(sheetId) + '/forms'),
+  saveForm: (sheetId: string, id: string | null, draft: FormDraft) =>
+    request<FormRecord>(id ? 'PATCH' : 'POST', s(sheetId) + '/forms' + (id ? '/' + encodeURIComponent(id) : ''), draft),
+  deleteForm: (sheetId: string, id: string) => request<void>('DELETE', s(sheetId) + '/forms/' + encodeURIComponent(id)),
+  publicForm: (token: string, headers: Record<string, string> = {}) =>
+    request<PublicForm>('GET', '/api/public/forms/' + encodeURIComponent(token), undefined, { headers }),
+  submitForm: (token: string, data: FormSubmission, headers: Record<string, string> = {}) =>
+    request<{ confirmation: string; redirectUrl?: string; copy?: string }>('POST', '/api/public/forms/' + encodeURIComponent(token), data, { headers }),
   me: () => request<Me>('GET', '/api/me'),
   devUsers: () => request<DevUser[]>('GET', '/api/dev/users', undefined, { auth: false }),
 
