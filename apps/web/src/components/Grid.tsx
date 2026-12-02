@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { flexRender, getCoreRowModel, useReactTable, type ColumnDef, type ColumnSizingState } from '@tanstack/react-table';
-import type { CellRaw, Column, Row } from '@gridworks/shared';
+import type { CellRaw, Column, Row, SortKey } from '@gridworks/shared';
 import { CellEditor, type CommitMove } from './CellEditor';
 import { CellView } from './CellView';
 
@@ -32,6 +32,17 @@ interface Props {
   onAddColumn: () => void;
   /** Incremented by the parent to move keyboard focus back into the grid (e.g. after toolbar actions). */
   focusToken: number;
+  sortKeys: SortKey[];
+  onSortColumn: (colId: string) => void;
+  /** Rows shown only because a descendant matches the filter. */
+  dimmedIds: Set<string>;
+  /** Structural edits (drag, indent) are off while a view sort is active. */
+  canRestructure: boolean;
+  emptyText: string;
+  findHits: Map<string, Set<string>>;
+  findCurrent: Selection | null;
+  /** Incremented to scroll the current find match into view. */
+  revealToken: number;
 }
 
 const ROW_H = 32;
@@ -119,6 +130,19 @@ export function Grid(props: Props) {
     if (selected) ensureVisible(selected.rowId);
   }, [props.focusToken]);
 
+  useEffect(() => {
+    const el = scrollRef.current;
+    const cur = props.findCurrent;
+    if (props.revealToken === 0 || !el || !cur) return;
+    ensureVisible(cur.rowId);
+    const i = colIndex.get(cur.colId);
+    if (i === undefined) return;
+    const left = ROWNUM_W + columns.slice(0, i).reduce((s, c) => s + (sizing[c.id] ?? c.width), 0);
+    const width = sizing[cur.colId] ?? columns[i].width;
+    if (left < el.scrollLeft + ROWNUM_W) el.scrollLeft = left - ROWNUM_W;
+    else if (left + width > el.scrollLeft + el.clientWidth) el.scrollLeft = left + width - el.clientWidth;
+  }, [props.revealToken]);
+
   const move = useCallback(
     (dr: number, dc: number) => {
       if (!rows.length || !columns.length) return;
@@ -165,7 +189,7 @@ export function Grid(props: Props) {
       case 'Tab':
         if (!sel) return;
         e.preventDefault();
-        if (canEdit) props.onRowCommand(e.shiftKey ? 'outdent' : 'indent', sel.rowId);
+        if (canEdit && props.canRestructure) props.onRowCommand(e.shiftKey ? 'outdent' : 'indent', sel.rowId);
         return;
       case 'Enter':
       case 'F2':
@@ -221,12 +245,26 @@ export function Grid(props: Props) {
           <div className="grid-rownum grid-corner" style={{ width: ROWNUM_W }} />
           {headers.map((h) => {
             const col = h.column.columnDef.meta as Column;
+            const level = props.sortKeys.findIndex((k) => k.columnId === col.id);
+            const dir = level >= 0 ? props.sortKeys[level].direction : null;
             return (
-              <div key={h.id} className={`grid-th${col.isPrimary ? ' primary' : ''}`} style={{ width: h.getSize() }} title={col.formula ? `=${col.formula}` : col.type}>
-                <span className="th-label">
+              <div
+                key={h.id}
+                className={`grid-th${col.isPrimary ? ' primary' : ''}`}
+                style={{ width: h.getSize() }}
+                title={col.formula ? `=${col.formula}` : col.type}
+                aria-sort={dir === 'asc' ? 'ascending' : dir === 'desc' ? 'descending' : 'none'}
+              >
+                <button className="th-label th-sort" onClick={() => props.onSortColumn(col.id)} aria-label={`Sort by ${col.name}`} title="Click to sort: ascending, descending, none">
                   {col.type === 'formula' && <span className="fx">ƒx</span>}
                   {flexRender(h.column.columnDef.header, h.getContext())}
-                </span>
+                  {dir && (
+                    <span className="sort-ind" aria-hidden="true">
+                      {dir === 'asc' ? '▲' : '▼'}
+                      {props.sortKeys.length > 1 && <sub>{level + 1}</sub>}
+                    </span>
+                  )}
+                </button>
                 <button className="th-menu" onClick={() => props.onColumnMenu(col.id)} title="Column options" aria-label={`Column options for ${col.name}`}>
                   ▾
                 </button>
@@ -253,7 +291,7 @@ export function Grid(props: Props) {
           return (
             <div
               key={row.id}
-              className={`grid-row${rowSelected ? ' selected' : ''}${isParent ? ' parent' : ''}${dropTarget === row.id ? ' drop-target' : ''}`}
+              className={`grid-row${rowSelected ? ' selected' : ''}${isParent ? ' parent' : ''}${props.dimmedIds.has(row.id) ? ' dimmed' : ''}${dropTarget === row.id ? ' drop-target' : ''}`}
               style={{ height: ROW_H }}
               onDragOver={(e) => {
                 if (dragId && dragId !== row.id) {
@@ -272,7 +310,7 @@ export function Grid(props: Props) {
               <div
                 className="grid-rownum"
                 style={{ width: ROWNUM_W }}
-                draggable={canEdit}
+                draggable={canEdit && props.canRestructure}
                 onDragStart={(e) => {
                   setDragId(row.id);
                   e.dataTransfer.effectAllowed = 'move';
@@ -283,7 +321,7 @@ export function Grid(props: Props) {
                   setDropTarget(null);
                 }}
                 onClick={() => props.onOpenRow(row.id)}
-                title={canEdit ? 'Drag to move · click for comments, attachments & history' : 'Comments, attachments & history'}
+                title={canEdit && props.canRestructure ? 'Drag to move · click for comments, attachments & history' : 'Comments, attachments & history'}
               >
                 <span className="rownum">{props.rowNumbers.get(row.id)}</span>
                 {row.commentCount > 0 && <span className="badge" title={`${row.commentCount} comment(s)`}>💬{row.commentCount}</span>}
@@ -295,10 +333,12 @@ export function Grid(props: Props) {
                 const isEditing = editing?.rowId === row.id && editing.colId === col.id;
                 const raw = row.cells[col.id];
                 const hasCellFormula = typeof raw === 'string' && raw.startsWith('=');
+                const isHit = props.findHits.get(row.id)?.has(col.id) ?? false;
+                const isCurrentHit = props.findCurrent?.rowId === row.id && props.findCurrent.colId === col.id;
                 return (
                   <div
                     key={cell.id}
-                    className={`grid-td${isSel ? ' active' : ''}${col.type === 'formula' || hasCellFormula ? ' computed' : ''}${col.type === 'number' || col.type === 'percent' || (col.type === 'formula' && col.options.format !== 'text') ? ' num' : ''}`}
+                    className={`grid-td${isSel ? ' active' : ''}${isHit ? ' find-hit' : ''}${isCurrentHit ? ' find-current' : ''}${col.type === 'formula' || hasCellFormula ? ' computed' : ''}${col.type === 'number' || col.type === 'percent' || (col.type === 'formula' && col.options.format !== 'text') ? ' num' : ''}`}
                     style={{ width: cell.column.getSize() }}
                     onMouseDown={() => {
                       if (!isSel) onSelect({ rowId: row.id, colId: col.id });
@@ -351,7 +391,7 @@ export function Grid(props: Props) {
           );
         })}
         <div style={{ height: (tableRows.length - end) * ROW_H }} />
-        {rows.length === 0 && <div className="grid-empty">No rows yet. Use “+ Row” to add one.</div>}
+        {rows.length === 0 && <div className="grid-empty">{props.emptyText}</div>}
       </div>
     </div>
   );

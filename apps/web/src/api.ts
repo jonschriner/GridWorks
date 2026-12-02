@@ -6,13 +6,16 @@ import type {
   ColumnOptions,
   ColumnType,
   Comment,
+  FilterDefinition,
   Me,
   Role,
   Row,
+  SavedFilter,
   Share,
   Sheet,
   SheetPayload,
   SheetSettings,
+  SortKey,
   SummaryField,
   Workspace,
 } from '@gridworks/shared';
@@ -107,6 +110,13 @@ export const api = {
   deleteRow: (id: string, rowId: string) => request<{ rows: Row[] }>('DELETE', `${s(id)}/rows/${rowId}`),
   rowOp: (id: string, rowId: string, op: 'indent' | 'outdent' | 'move-up' | 'move-down') => request<{ rows: Row[] }>('POST', `${s(id)}/rows/${rowId}/${op}`, {}),
   moveRow: (id: string, rowId: string, parentId: string | null, index: number) => request<{ rows: Row[] }>('POST', `${s(id)}/rows/${rowId}/move`, { parentId, index }),
+  sortRowsPermanently: (id: string, keys: SortKey[]) => request<{ rows: Row[] }>('POST', `${s(id)}/sort`, { keys }),
+
+  filters: (id: string) => request<SavedFilter[]>('GET', `${s(id)}/filters`),
+  createFilter: (id: string, body: { name: string; shared: boolean; definition: FilterDefinition }) => request<SavedFilter>('POST', `${s(id)}/filters`, body),
+  updateFilter: (id: string, filterId: string, patch: { name?: string; shared?: boolean; definition?: FilterDefinition }) =>
+    request<SavedFilter>('PATCH', `${s(id)}/filters/${filterId}`, patch),
+  deleteFilter: (id: string, filterId: string) => request('DELETE', `${s(id)}/filters/${filterId}`),
 
   history: (id: string, rowId: string, columnId?: string) =>
     request<AuditEntry[]>('GET', `${s(id)}/history?rowId=${rowId}${columnId ? `&columnId=${columnId}` : ''}`),
