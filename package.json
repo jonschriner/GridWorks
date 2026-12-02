@@ -1,0 +1,28 @@
+{
+  "name": "gridworks",
+  "version": "0.1.0",
+  "private": true,
+  "description": "GridWorks – self-hosted collaborative sheets (Smartsheet replacement MVP)",
+  "type": "module",
+  "workspaces": [
+    "packages/shared",
+    "apps/api",
+    "apps/web"
+  ],
+  "engines": {
+    "node": ">=20.11"
+  },
+  "scripts": {
+    "build": "npm run build -w @gridworks/shared && npm run build -w @gridworks/api && npm run build -w @gridworks/web",
+    "test": "npm run build -w @gridworks/shared && npm run build -w @gridworks/api && npm test -w @gridworks/shared && npm test -w @gridworks/api",
+    "dev": "node scripts/dev.mjs",
+    "start": "node apps/api/dist/server.js",
+    "seed": "node apps/api/dist/seed-cli.js",
+    "migrate": "node apps/api/dist/migrate-cli.js",
+    "typecheck": "tsc -b packages/shared apps/api && npm run typecheck -w @gridworks/web"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.0",
+    "typescript": "^5.6.3"
+  }
+}

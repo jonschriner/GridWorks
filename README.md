@@ -1,0 +1,398 @@
+# GridWorks
+
+GridWorks is a self-hosted, Smartsheet-style collaborative sheet app for HDR. It is an MVP meant to replace Smartsheet, and it is designed to deploy to Azure. The name is a placeholder: see [Renaming](#renaming).
+
+## Why it exists: design drivers from HDR's Smartsheet estate
+
+| Fact (current Smartsheet estate) | What GridWorks does about it |
+| --- | --- |
+| ~5,677 sheets; **30 % (1,703) are shared with outside emails**. There are 2,679 distinct outside users across 192 workspaces. | Outside collaboration is a first-class feature: invitations by email, internal/external badges, expiring access, and a second identity provider (Entra External ID). |
+| 73.5 % of outside sharing entries can edit. | External users **can** be Editors. |
+| **66 % of outside entries can re-share or admin.** | **Blocked.** External users are capped at Editor. They can never share, administer or own. This is enforced in the API policy, in effective-role computation, and by a DB `CHECK` constraint. |
+| Row hierarchy goes 6+ levels deep, with ~1,015 `CHILDREN()` rollups. | Rows have `parent_id` + `sort_order`, and depth is derived. The formula engine supports `SUM/AVG/MIN/MAX/COUNT(CHILDREN())`, `PARENT()` and `CALCPERCENT()`. |
+| Sheets use contact columns, summary fields, comments, attachments and update requests. | All of these are in the MVP. Update requests use signed, expiring, single-row links that need no sign-in. |
+
+---
+
+## Quick start (zero Azure setup)
+
+```bash
+npm install
+npm run dev          # API on :3001 (PGlite + dev auth, auto-seeded) and web on :5173
+```
+
+Open http://localhost:5173. The **DEV** user switcher in the top bar picks who you are:
+
+| Seeded user | Type | Access |
+| --- | --- | --- |
+| jon.developer@hdrinc.com | HDR | Workspace owner, owner of the schedule sheet |
+| pat.manager@hdrinc.com | HDR | Workspace admin, owner of the tracker sheet |
+| sam.scheduler@hdrinc.com | HDR | Workspace editor (inherited by both sheets) |
+| alex.partner@fraserhealth.ca | **External** | Editor on *DEC Project Schedule* only |
+| casey.reviewer@brwncald.com | **External** | Viewer on *DEC Project Schedule* only |
+
+"Other email…" in the switcher signs you in as anyone. Unknown `@hdrinc.com` addresses are internal; everyone else is external.
+
+Other commands:
+
+```bash
+npm run build        # shared → api → web (web output goes to apps/web/dist)
+npm test             # formula engine, policy and hierarchy unit tests + API tests (Fastify inject + PGlite)
+npm start            # production mode: API also serves apps/web/dist on PORT (default 3001)
+npm run migrate      # apply SQL migrations to DATABASE_URL (or PGlite)
+npm run seed         # seed demo data if the DB is empty (--force to seed anyway)
+```
+
+Local data is stored in `./data/pglite` (database) and `./data/uploads` (attachments). Delete `./data` to reset; the next `npm run dev` re-seeds.
+
+### Using a real Postgres locally
+
+```bash
+docker compose up -d db
+echo "DATABASE_URL=postgres://gridworks:gridworks@localhost:5432/gridworks" >> .env
+npm run dev
+```
+
+`docker compose --profile azure up -d` also starts **Azurite**. To test the blob driver against it, set `STORAGE_DRIVER=azure` and `AZURE_STORAGE_CONNECTION_STRING=UseDevelopmentStorage=true`.
+
+`docker compose --profile app up --build` runs the production container on :8080.
+
+---
+
+## Architecture
+
+```
+                 HDR staff                          Outside collaborators
+                    │                                        │
+         Entra ID (workforce tenant)             Entra External ID (CIAM tenant)
+                    │  MSAL (SPA)                            │  MSAL (SPA)
+                    └──────────────┬─────────────────────────┘
+                                   ▼  Bearer JWT  (AUTH_MODE=dev → x-dev-user header)
+┌──────────────────────────── App Service (Linux, Node 20) ─────────────────────────────┐
+│  Fastify API  (apps/api)                                    static SPA (apps/web/dist)│
+│  ├─ auth: jose JWT validation against 2 trusted issuers → internal / external         │
+│  ├─ access: shares (sheet + workspace) → effective role → external cap → capability   │
+│  ├─ routes: workspaces, sheets, columns, rows, hierarchy ops, shares, comments,       │
+│  │          attachments, history, summary fields, update requests (+ public token API)│
+│  ├─ formula engine (packages/shared) evaluates on read and after every edit           │
+│  ├─ audit log (every cell change)                                                     │
+│  ├─ storage driver: local disk | Azure Blob (managed identity)                        │
+│  └─ email driver: console (dev) | Microsoft Graph sendMail                            │
+└───────────┬───────────────────────────────┬─────────────────────────────┬─────────────┘
+            ▼                               ▼                             ▼
+ PostgreSQL Flexible Server      Storage account (blob:       Key Vault (DB URL, link secret,
+ (PGlite in-process for dev/test) attachments)                 Graph secret) · App Insights
+```
+
+**Monorepo layout** (npm workspaces):
+
+```
+packages/shared   types, role/permission policy, hierarchy planners, formula engine (+ unit tests)
+apps/api          Fastify API, SQL migrations (apps/api/migrations), seed, API tests
+apps/web          React 18 + Vite + TanStack Table: grid / Gantt / card views
+infra/            main.bicep (+ example parameters)
+scripts/          dev.mjs (runs tsc -w, API and Vite together), run-tests.mjs
+```
+
+**Request flow for a cell edit:** `PATCH /api/sheets/:id/rows/:rowId {cells}`
+
+1. The API authenticates the caller and resolves their effective role, then checks `editCells`.
+2. Each value is validated and normalised for its column type. Strings that start with `=` are cell formulas, and they are syntax-checked.
+3. The API writes the row's JSONB cells and one `audit_log` entry per changed cell, in one transaction.
+4. It reloads the sheet, recomputes all formulas (rollups and dependents), and returns the rows.
+
+---
+
+## Data model
+
+Plain PostgreSQL. Migrations live in `apps/api/migrations/*.sql` and are applied by a small runner (`src/db/migrate.ts`) that tracks them in `schema_migrations`. IDs are app-generated UUID strings.
+
+| Table | Key columns | Notes |
+| --- | --- | --- |
+| `users` | email (unique), display_name, user_type, issuer | Upserted on sign-in. `user_type` = internal / external. |
+| `workspaces` | name, created_by | Container for sheets; shares here are inherited. |
+| `sheets` | workspace_id, name, settings JSONB | `settings` holds view config (Gantt start/end columns, card group column). |
+| `sheet_columns` | sheet_id, name, type, options JSONB, formula, position, width, is_primary | Types: text, number, date, checkbox, dropdown, contact, percent, formula. Names are unique per sheet (case-insensitive). |
+| `sheet_rows` | sheet_id, **parent_id**, **sort_order** (float, gap-numbered), **cells JSONB keyed by column id** | Depth is derived by walking the tree. New siblings get the midpoint of their neighbours; siblings are renumbered only when the gap is exhausted. |
+| `shares` | workspace_id **or** sheet_id, email, role, user_type, expires_at, revoked_at | Invitations by email (they can exist before the person ever signs in). `CHECK (user_type='internal' OR role IN ('viewer','commenter','editor'))`. |
+| `comments` | row_id, author_email, body | Flat, chronological thread per row. |
+| `attachments` | row_id, file_name, content_type, size_bytes, storage_key | Bytes are stored by the storage driver. |
+| `audit_log` | sheet_id, row_id, column_id, action, old_value, new_value, user_email, via, created_at | Append-only. `via` = app / update_request. Not FK-bound, so history survives deletes. |
+| `summary_fields` | sheet_id, name, type, options, value JSONB | Sheet-level key/value fields. |
+| `update_requests` | row_id, recipient_email, column_ids JSONB, expires_at, completed_at, revoked_at | Backs the tokenized links. |
+
+Cell values: text and contact values are strings (contacts are lowercased emails); numbers and percents are numbers (percent is a fraction, so 0.5 = 50 %); dates are `YYYY-MM-DD`; checkboxes are booleans; `"=…"` is a cell formula.
+
+---
+
+## Permission model
+
+Roles are ordered: **viewer < commenter < editor < admin < owner**.
+
+| Capability | Minimum role | External users? |
+| --- | --- | --- |
+| View sheet, comments, attachments, history | viewer | ✓ |
+| Comment | commenter | ✓ |
+| Edit cells, add/delete/move/indent rows, attachments, view settings | editor | ✓ |
+| Send update requests | editor | ✗ (they would be a re-share vector) |
+| Change columns, summary field definitions, rename sheet | admin | ✗ |
+| Share / invite / change roles / revoke | admin | ✗ |
+| Delete sheet, grant owner | owner | ✗ |
+| Create workspace or sheet | internal user (editor on the workspace for sheets) | ✗ |
+
+**Effective role** = the highest *active* share (not revoked, not expired) on the sheet or its workspace. External users are then capped at Editor. A user counts as external if *either* their sign-in *or* any share record says so, so the most restrictive classification wins.
+
+The policy lives in `packages/shared/src/permissions.ts` (`can`, `checkGrant`, `capRole`). The API enforces it in `apps/api/src/services/access.ts` and `routes/shares.ts`. The UI uses the same functions only to hide or disable controls; the API is the authority.
+
+**Sharing rules (`checkGrant`):**
+
+- Only **internal** admins and owners can invite, change or revoke.
+- Nobody can grant a role higher than their own, so admins cannot create owners.
+- External invitees can be **at most Editor**. Asking for admin/owner returns `403` with the message *"External collaborators (x@y) can be at most Editor. Admin and Owner are reserved for HDR staff."* and `code: "policy_violation"`.
+- Invitations expire after **90 days** by default (max 365). External invitations must always expire.
+- The last owner cannot be demoted or revoked.
+
+Users with no access get `404`, so the existence of a sheet isn't leaked.
+
+---
+
+## External-collaboration design
+
+- **Two trusted issuers.** HDR staff sign in through the Entra ID workforce tenant. Outside collaborators sign in through Entra External ID, so they need no guest accounts in the HDR tenant and no HDR licences. The API accepts JWTs from either issuer (`jose`, JWKS discovered or configured).
+- **Classification.** A user is `internal` only if they come from the workforce issuer *and* their email domain is in `INTERNAL_DOMAINS` (default `hdrinc.com`, subdomains included). Anyone from the External ID tenant is external, even if they claim an `@hdrinc.com` address. Workforce B2B guests from other domains are external too.
+- **Invite by email, not by account.** A share is just `(email, role, expiry)`. When the invitee signs in with that email through either issuer, access appears. Revoking a share takes effect immediately, and expiry is checked on every request.
+- **No re-sharing.** External users can't see share controls in the UI, and the API rejects their share attempts with 403. They also can't send update requests, which would otherwise be a way to grant edit rights to others.
+- **Defence in depth.** The external cap is applied in four places: the grant policy, effective-role computation, the capability checks, and a database `CHECK` constraint.
+- **Update requests** give a third party (who may not even have an account) one-time edit access to a single row and only the columns the sender selected. The link is an HMAC-signed token `{requestId, exp}` (default 14 days, max 60). The server re-checks revocation, expiry and completion. The public endpoints only return the selected columns plus the primary column for context, and every change is audited as `via=update_request` with the recipient's email.
+
+---
+
+## Formula engine (`packages/shared/src/formula`)
+
+- **Column formulas** (`type = formula`) apply to every row, e.g. `[Cost] * [Qty]`.
+- **Cell formulas** are any cell value starting with `=` in a non-formula column. This is how parent-row rollups are written, as in Smartsheet: `=MIN(CHILDREN())`, `=CALCPERCENT(CHILDREN(), CHILDREN([Duration]))`.
+- **Syntax:** `[Column Name]` (optional `@row`), numbers, `"strings"`, `TRUE/FALSE`, `+ - * / ^ &`, and `= <> != < > <= >=`.
+- **Functions:** `IF, IFERROR, ISERROR, ISBLANK, AND, OR, NOT, ROUND, ABS, INT, SUM, AVG/AVERAGE, MIN, MAX, COUNT, CHILDREN([Col]?), PARENT([Col]?), HASCHILDREN, CALCPERCENT(pcts, weights?), NETDAYS, TODAY, DATE, LEN, UPPER, LOWER`.
+  - `CHILDREN()` with no argument means the current column.
+  - `MIN`/`MAX` over dates return dates.
+  - `date − date` gives days, and `date ± n` gives a date.
+- **`CALCPERCENT(pcts, weights)`** is the weighted completion Σ(pᵢ·wᵢ)/Σwᵢ. It falls back to a simple average when there are no weights or all weights are zero.
+- **Evaluation** is lazy and memoised per cell, so cross-row dependencies resolve in any order. Cycles show **`#CIRCULAR`** (dependents show it too). Other errors are `#UNPARSEABLE`, `#REF`, `#NAME?`, `#VALUE`, `#DIV/0` and `#ERROR`. Errors propagate and never crash the request.
+- The server evaluates on every read and returns `values` (computed) next to `cells` (raw) for each row.
+- Renaming a column rewrites `[Old Name]` references in column formulas and cell formulas (string literals are left alone).
+
+---
+
+## API overview
+
+All routes are under `/api` and require auth, except `health`, `config`, `dev/users` (dev mode only) and `public/*`.
+
+```
+GET    /api/me                                   GET  /api/config  (SPA runtime config)
+GET    /api/workspaces                           POST /api/workspaces
+PATCH  /api/workspaces/:id    DELETE …           POST /api/workspaces/:id/sheets
+GET|POST /api/workspaces/:id/shares              PATCH|DELETE …/shares/:shareId
+GET|PATCH|DELETE /api/sheets/:id                 (PATCH {name} or {settings})
+POST   /api/sheets/:id/columns                   PATCH|DELETE …/columns/:colId
+POST   /api/sheets/:id/columns/reorder {columnIds}
+POST   /api/sheets/:id/rows {position: above|below|child|top|bottom, anchorRowId, cells}
+PATCH  /api/sheets/:id/rows/:rowId {cells}       DELETE …/rows/:rowId (deletes subtree)
+POST   /api/sheets/:id/rows/:rowId/(indent|outdent|move-up|move-down)
+POST   /api/sheets/:id/rows/:rowId/move {parentId, index}
+GET    /api/sheets/:id/history?rowId=&columnId=
+GET|POST /api/sheets/:id/rows/:rowId/comments    DELETE /api/sheets/:id/comments/:cid
+GET    /api/sheets/:id/rows/:rowId/attachments
+POST   /api/sheets/:id/rows/:rowId/attachments?fileName=&contentType=   (raw body, application/octet-stream)
+GET    /api/sheets/:id/attachments/:aid/download DELETE /api/sheets/:id/attachments/:aid
+POST   /api/sheets/:id/summary-fields            PATCH|DELETE …/summary-fields/:fid
+GET|POST /api/sheets/:id/shares                  PATCH|DELETE …/shares/:shareId
+GET    /api/sheets/:id/contacts
+POST   /api/sheets/:id/rows/:rowId/update-requests   GET /api/sheets/:id/update-requests   DELETE …/:rid
+GET|POST /api/public/update-requests/:token      (no sign-in; token is the credential)
+```
+
+Errors are JSON `{ "error": "...", "code": "..." }` with 400/401/403/404/409/410.
+
+---
+
+## Web app
+
+- **Grid:** a tree grid built with TanStack Table, plus its own fixed-row-height virtualisation.
+  - Inline, type-aware editors.
+  - Keyboard: arrows to navigate; Enter/F2 to edit; typing starts an edit; Enter commits and moves down; Tab commits and moves right while editing; Esc cancels; Delete clears the cell; Space toggles a checkbox.
+  - **Tab / Shift+Tab** indent and outdent the selected row (also available as toolbar buttons).
+  - Add a row above, below or as a child; delete a row; move up/down; drag rows by their row number.
+  - Expand/collapse parents, collapse all and expand all.
+  - Column dialog: add, rename, change type, dropdown options, formula, move left/right, make primary, delete. Columns can be resized.
+  - Formula bar.
+- **Gantt:** pick the start and end columns (saved per sheet) and zoom to days, weeks or months. It's a plain SVG: parents are summary bars, zero-length tasks are milestones, % complete fills the bar, and there's a today line. It respects the grid's collapsed rows.
+- **Card:** lanes grouped by a dropdown column. Drag a card to another lane to change its value; editors only.
+- **Row panel:** comments, attachments (upload/download/delete), cell or row **history**, and **Request update**.
+- **Summary panel** for sheet-level fields. The **Share** dialog shows HDR/External badges, expiry, inherited workspace members, and the external-cap notice.
+- **Auth:** in `AUTH_MODE=dev` there's a user switcher. In `AUTH_MODE=oidc`, MSAL is wired with two `PublicClientApplication`s (staff and partner sign-in buttons). The SPA reads its auth settings at runtime from `/api/config`, so one build works in every environment.
+
+---
+
+## Configuration
+
+See `.env.example` for every variable. The important ones:
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `DATABASE_URL` | *(unset → PGlite)* | Postgres connection string. Set `DATABASE_SSL=true` for Azure. |
+| `PGLITE_DATA_DIR` | memory (`npm run dev`: `./data/pglite`) | Where PGlite persists data. |
+| `AUTH_MODE` | `dev` | `dev` or `oidc`. **Never run `dev` on a reachable host.** With `NODE_ENV=production`, dev auth refuses to start unless `ALLOW_DEV_AUTH=true`. |
+| `INTERNAL_DOMAINS` | `hdrinc.com` | Comma-separated internal domains. |
+| `OIDC_WORKFORCE_*`, `OIDC_EXTERNAL_*` | – | Issuer, audience, optional JWKS URI, and the SPA client id / authority / scopes. |
+| `UPDATE_REQUEST_SECRET` | dev placeholder | HMAC key for update-request links. Required (≥ 32 chars) in oidc mode. |
+| `STORAGE_DRIVER` | `local` | `local` (`STORAGE_LOCAL_DIR`) or `azure` (`AZURE_STORAGE_ACCOUNT_URL` + managed identity, or a connection string). |
+| `EMAIL_DRIVER` | `console` | `console` logs emails and links; `graph` uses Microsoft Graph `sendMail` (app-only). |
+| `PUBLIC_BASE_URL` | `http://localhost:5173` | Base URL used in emailed links. |
+| `SEED_ON_EMPTY` | `true` in dev mode | Seed demo data into an empty DB at startup. |
+
+---
+
+## Deploying to Azure
+
+### 1. Register the two Entra apps
+
+**A. Workforce tenant (HDR staff)**
+
+1. *App registrations → New*, named **GridWorks API**, single tenant.
+   - *Expose an API*: set the Application ID URI (`api://<api-client-id>`) and add the scope `access_as_user`.
+   - In the *Manifest*, set `"requestedAccessTokenVersion": 2` (older manifests call it `accessTokenAcceptedVersion`). This makes the token issuer `https://login.microsoftonline.com/<tenant-id>/v2.0` and the audience the API client id.
+   - *Token configuration*: add the optional claims `email` and `preferred_username` (access token).
+2. *App registrations → New*, named **GridWorks Web**, single tenant.
+   - Platform **Single-page application**. Redirect URIs: `http://localhost:5173` and `https://<webapp>.azurewebsites.net`.
+   - *API permissions*: add **GridWorks API → access_as_user** (delegated) and grant admin consent.
+   - Optionally assign users or groups under *Enterprise applications → Properties → Assignment required*.
+3. Settings:
+   - `OIDC_WORKFORCE_ISSUER=https://login.microsoftonline.com/<tenant-id>/v2.0`
+   - `OIDC_WORKFORCE_AUDIENCE=<api-client-id>`
+   - `OIDC_WORKFORCE_SPA_CLIENT_ID=<web-client-id>`
+   - `OIDC_WORKFORCE_AUTHORITY=https://login.microsoftonline.com/<tenant-id>`
+   - `OIDC_WORKFORCE_SCOPES=api://<api-client-id>/access_as_user`
+
+**B. Entra External ID tenant (outside collaborators)**
+
+1. Create an **external tenant** in the Entra admin center (*Entra ID → Overview → Manage tenants → Create → External*).
+2. Create a *User flow* (sign up and sign in) using **Email one-time passcode** or email + password, and collect the email address. Access is still granted only by GridWorks shares, so open sign-up gives nobody data access. You can restrict sign-up if you prefer invite-only accounts.
+3. Register **GridWorks External API** in the external tenant. Expose the scope `access_as_user`, set `requestedAccessTokenVersion: 2`, and add the optional claim `email`.
+4. Register **GridWorks External Web** as a SPA with the same redirect URIs. Grant it the External API scope with admin consent, then add the app to the user flow (*User flows → Applications*).
+5. Settings:
+   - `OIDC_EXTERNAL_ISSUER=https://<ext-tenant-id>.ciamlogin.com/<ext-tenant-id>/v2.0`
+   - `OIDC_EXTERNAL_AUDIENCE=<ext-api-client-id>`
+   - `OIDC_EXTERNAL_SPA_CLIENT_ID=<ext-web-client-id>`
+   - `OIDC_EXTERNAL_AUTHORITY=https://<ext-subdomain>.ciamlogin.com/`
+   - `OIDC_EXTERNAL_SCOPES=api://<ext-api-client-id>/access_as_user`
+
+**C. Email (optional).** Register an app in the workforce tenant with the **Mail.Send application permission** and grant admin consent. Restrict it to the sender mailbox with an Exchange Online `New-ApplicationAccessPolicy`. Then set `EMAIL_DRIVER=graph`, `GRAPH_TENANT_ID`, `GRAPH_CLIENT_ID` and `GRAPH_SENDER`; the client secret goes in Key Vault.
+
+### 2. Provision infrastructure
+
+```bash
+az login
+az group create -n rg-gridworks-dev -l westus3
+cp infra/main.parameters.example.json infra/main.parameters.json   # fill in the tenant / client ids
+az deployment group create -g rg-gridworks-dev -f infra/main.bicep -p infra/main.parameters.json \
+  -p postgresAdminPassword="$(openssl rand -base64 24)" updateRequestSecret="$(openssl rand -base64 48)"
+```
+
+This creates:
+
+- An App Service plan and a Linux web app with a system-assigned managed identity.
+- PostgreSQL Flexible Server 16 with a `gridworks` database.
+- A storage account with an `attachments` container. The web app gets *Storage Blob Data Contributor*, and shared keys are disabled.
+- Key Vault (RBAC) holding `database-url`, `update-request-secret` and optionally `graph-client-secret`. The web app gets *Key Vault Secrets User*, and its app settings use Key Vault references.
+- Log Analytics and Application Insights (App Service auto-instrumentation via `ApplicationInsightsAgent_EXTENSION_VERSION=~3`).
+
+### 3. Deploy the app
+
+**Option A: container (recommended)**
+
+```bash
+az acr create -g rg-gridworks-dev -n <acrName> --sku Basic
+az acr build -r <acrName> -t gridworks:1 .
+az deployment group create … -p containerImage=<acrName>.azurecr.io/gridworks:1 containerRegistryName=<acrName>
+```
+
+**Option B: Node 20 runtime + zip deploy**
+
+```bash
+npm ci && npm run build && npm prune --omit=dev
+zip -r app.zip package.json node_modules packages/shared/package.json packages/shared/dist \
+  apps/api/package.json apps/api/dist apps/api/migrations apps/web/dist
+az webapp deploy -g rg-gridworks-dev -n <webAppName> --src-path app.zip --type zip
+```
+
+The startup command is `node apps/api/dist/server.js`. Migrations run automatically at startup; you can also run `npm run migrate` from a pipeline.
+
+For production:
+
+- Set `environmentName=prod` (this disables seeding) and size up the App Service and Postgres SKUs.
+- Replace the `AllowAzureServices` Postgres firewall rule with VNet integration and private access.
+- Add Front Door or WAF if needed.
+
+---
+
+## Testing
+
+`npm test` runs Node's built-in test runner on the compiled output:
+
+- **packages/shared:** 69 tests.
+  - Formula engine: parsing, precedence, IF and comparisons, ROUND, dates and NETDAYS, CHILDREN/PARENT/CALCPERCENT across 3 to 7 levels, cycles and errors, rename rewriting, and a 5,000-row performance check.
+  - Permission policy and external caps.
+  - Hierarchy planners (insert, indent, outdent, move, renumbering, order preservation).
+- **apps/api:** 64 tests using `fastify.inject` against in-memory PGlite with the seeded demo data.
+  - Permissions and 403s for externals, invitations, expiry, revocation and inheritance, plus the DB constraint.
+  - Hierarchy operations via the API.
+  - Formula recomputation and `#CIRCULAR`.
+  - Column operations, the audit log, and the update-request token flow (tampered, expired, revoked, single-use, column scoping).
+  - Summary fields, view settings, attachments, and config/auth helpers (dev-auth production guard, claim parsing, tokens).
+
+### Verification status of this drop
+
+The code was written in an **offline sandbox with no npm registry access**, so the real third-party packages (Fastify, PGlite, pg, jose, Azure SDKs, MSAL) could not be installed there. Checks done there:
+
+- The TypeScript build, the Vite production build, and all 133 tests passed. The API code ran against small local stand-ins: a Fastify-compatible shim and a SQLite-backed PGlite shim.
+- The API, the dev script and the UI were smoke-tested in headless Chromium.
+
+The first `npm install` on a connected machine pulls the real packages; run `npm run build && npm test` once to confirm. No `package-lock.json` is included for the same reason; commit the one `npm install` generates.
+
+---
+
+## Deviations from the requested stack
+
+| Requested | What was done | Why |
+| --- | --- | --- |
+| A virtualizer (if practical) | Built-in fixed-row-height windowing in `Grid.tsx` | Simple and dependency-free. `@tanstack/react-virtual` can be swapped in later. |
+| Test runner (unspecified) | `node:test` | No extra dependency, and works on Node 20+. |
+| `concurrently` | `scripts/dev.mjs` | Dependency-free process runner with prefixed output. |
+| Multipart uploads | Raw `application/octet-stream` body plus `?fileName=&contentType=` | Avoids `@fastify/multipart`. Uploads stream straight from `File`. |
+| `@fastify/static` / CORS | Small built-in static handler; Vite proxy in dev; same origin in prod | Fewer dependencies. |
+
+Everything else follows the requested stack: Node 20+, Fastify, `pg` with plain SQL migrations, PGlite when `DATABASE_URL` is unset, React 18 with Vite and TanStack Table, `jose`, `@azure/storage-blob`, MSAL, Bicep and a Dockerfile.
+
+## Known limitations / stubs
+
+- The Graph email sender is implemented (client-credentials token plus `sendMail`) but has not been exercised against a tenant.
+- Real-time collaboration isn't implemented: other users' changes appear on reload or after your next edit.
+- Every mutation recomputes and returns the whole sheet, which is fine for typical sheet sizes. Incremental recompute is listed under next steps.
+- Only one level of comments (flat per row), no @mentions, and no notifications beyond invitation and update-request emails.
+- Formulas can't reference other sheets, and summary fields can't hold formulas.
+- Gantt has no dependencies or predecessors and no drag-to-reschedule.
+
+## Next steps
+
+1. **Smartsheet API importer.** Map workspaces, sheets, columns (including formulas), the row hierarchy, contacts, comments, attachments and shares into this schema. Flag the 66 % of outside shares that had share/admin rights and down-map them to Editor. Do a dry run with a policy report first.
+2. **Automation rules engine** (when X changes → notify, request update, move/copy row, lock row, record date) on top of the audit stream.
+3. **Forms builder**, starting with the **31 published Smartsheet forms**: public or authenticated forms that append rows, with field mapping and an optional captcha.
+4. **Reports and dashboards:** cross-sheet reports, charts, and dashboard widgets including summary fields.
+5. **Conditional formatting** (row and cell rules) plus cell-level formats.
+6. **Row-level security** (e.g. externals see only rows assigned to them), optionally backed by Postgres RLS.
+7. **Delta sync and real-time:** a per-sheet change sequence plus SSE or WebSocket, incremental formula recompute, and optimistic concurrency (row versions).
+8. Cross-sheet references, `@mentions` and notifications, row locking, a dependencies/critical path in Gantt, Excel import and export, and an admin console for access reviews (periodic re-certification of external shares).
+
+## Renaming
+
+The product name appears in `apps/web/src/config.ts` (`PRODUCT_NAME`), `apps/api/src/routes/meta.ts` (`productName`), `index.html`, the email subject lines, and the package names (`@gridworks/*`).

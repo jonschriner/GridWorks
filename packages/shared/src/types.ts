@@ -1,0 +1,157 @@
+export type ColumnType =
+  | 'text'
+  | 'number'
+  | 'date'
+  | 'checkbox'
+  | 'dropdown'
+  | 'contact'
+  | 'percent'
+  | 'formula';
+
+export const COLUMN_TYPES: ColumnType[] = [
+  'text',
+  'number',
+  'date',
+  'checkbox',
+  'dropdown',
+  'contact',
+  'percent',
+  'formula',
+];
+
+export type Role = 'viewer' | 'commenter' | 'editor' | 'admin' | 'owner';
+export type UserType = 'internal' | 'external';
+
+/** Raw value stored in a cell. Strings starting with "=" are cell-level formulas. */
+export type CellRaw = string | number | boolean | null;
+/** Computed value returned to clients. Errors are strings like "#CIRCULAR". */
+export type CellValue = string | number | boolean | null;
+
+export interface ColumnOptions {
+  /** Allowed values for dropdown columns. */
+  choices?: string[];
+  /** Display format for formula columns. */
+  format?: 'text' | 'number' | 'percent' | 'date' | 'currency';
+  /** Currency display for number columns. */
+  currency?: boolean;
+}
+
+export interface Column {
+  id: string;
+  sheetId: string;
+  name: string;
+  type: ColumnType;
+  options: ColumnOptions;
+  formula: string | null;
+  position: number;
+  width: number;
+  isPrimary: boolean;
+}
+
+export interface Row {
+  id: string;
+  sheetId: string;
+  parentId: string | null;
+  sortOrder: number;
+  depth: number;
+  /** Raw stored cells keyed by column id. */
+  cells: Record<string, CellRaw>;
+  /** Computed display values keyed by column id (formulas evaluated). */
+  values: Record<string, CellValue>;
+  commentCount: number;
+  attachmentCount: number;
+  updatedAt: string;
+}
+
+export interface SheetSettings {
+  gantt?: { startColumnId?: string; endColumnId?: string };
+  card?: { groupColumnId?: string };
+}
+
+export interface Sheet {
+  id: string;
+  workspaceId: string;
+  name: string;
+  settings: SheetSettings;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SummaryField {
+  id: string;
+  sheetId: string;
+  name: string;
+  type: Exclude<ColumnType, 'formula'>;
+  options: ColumnOptions;
+  value: CellRaw;
+  position: number;
+}
+
+export interface SheetPayload {
+  sheet: Sheet;
+  role: Role;
+  userType: UserType;
+  columns: Column[];
+  rows: Row[];
+  summaryFields: SummaryField[];
+}
+
+export interface Share {
+  id: string;
+  scope: 'workspace' | 'sheet';
+  workspaceId: string | null;
+  sheetId: string | null;
+  email: string;
+  role: Role;
+  userType: UserType;
+  invitedBy: string;
+  createdAt: string;
+  expiresAt: string | null;
+  inherited?: boolean;
+}
+
+export interface Workspace {
+  id: string;
+  name: string;
+  role: Role | null;
+  sheets: { id: string; name: string; role: Role; updatedAt: string }[];
+}
+
+export interface AuditEntry {
+  id: string;
+  sheetId: string;
+  rowId: string | null;
+  columnId: string | null;
+  action: string;
+  oldValue: CellRaw;
+  newValue: CellRaw;
+  userEmail: string;
+  via: string;
+  createdAt: string;
+}
+
+export interface Comment {
+  id: string;
+  rowId: string;
+  authorEmail: string;
+  authorName: string | null;
+  body: string;
+  createdAt: string;
+}
+
+export interface Attachment {
+  id: string;
+  rowId: string;
+  fileName: string;
+  contentType: string;
+  sizeBytes: number;
+  uploadedBy: string;
+  createdAt: string;
+}
+
+export interface Me {
+  email: string;
+  displayName: string;
+  userType: UserType;
+}

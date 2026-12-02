@@ -1,0 +1,160 @@
+import type {
+  Attachment,
+  AuditEntry,
+  CellRaw,
+  Column,
+  ColumnOptions,
+  ColumnType,
+  Comment,
+  Me,
+  Role,
+  Row,
+  Share,
+  Sheet,
+  SheetPayload,
+  SheetSettings,
+  SummaryField,
+  Workspace,
+} from '@gridworks/shared';
+
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+let headerProvider: () => Promise<Record<string, string>> = async () => ({});
+export function setAuthHeaderProvider(fn: () => Promise<Record<string, string>>) {
+  headerProvider = fn;
+}
+
+async function request<T>(method: string, path: string, body?: unknown, opts: { auth?: boolean } = {}): Promise<T> {
+  const headers: Record<string, string> = opts.auth === false ? {} : await headerProvider();
+  const init: RequestInit = { method, headers };
+  if (body !== undefined) {
+    headers['content-type'] = 'application/json';
+    init.body = JSON.stringify(body);
+  }
+  const res = await fetch(path, init);
+  if (res.status === 204) return undefined as T;
+  const text = await res.text();
+  const data = text ? JSON.parse(text) : undefined;
+  if (!res.ok) throw new ApiError(res.status, data?.error ?? data?.message ?? res.statusText);
+  return data as T;
+}
+
+const s = (id: string) => `/api/sheets/${encodeURIComponent(id)}`;
+
+export interface DevUser {
+  email: string;
+  displayName: string;
+  userType: 'internal' | 'external';
+}
+export interface Contact {
+  email: string;
+  displayName: string | null;
+}
+export interface UpdateRequestInfo {
+  id: string;
+  rowId: string;
+  recipientEmail: string;
+  columnIds: string[];
+  createdBy: string;
+  createdAt: string;
+  expiresAt: string;
+  completedAt: string | null;
+  revokedAt: string | null;
+}
+export interface PublicUpdateRequest {
+  sheetName: string;
+  requestedBy: string;
+  recipientEmail: string;
+  message: string | null;
+  expiresAt: string;
+  completedAt: string | null;
+  primaryColumnId: string | null;
+  columns: { id: string; name: string; type: ColumnType; options: ColumnOptions; editable: boolean }[];
+  values: Record<string, CellRaw>;
+}
+
+export const api = {
+  me: () => request<Me>('GET', '/api/me'),
+  devUsers: () => request<DevUser[]>('GET', '/api/dev/users', undefined, { auth: false }),
+
+  workspaces: () => request<Workspace[]>('GET', '/api/workspaces'),
+  createWorkspace: (name: string) => request<{ id: string }>('POST', '/api/workspaces', { name }),
+  renameWorkspace: (id: string, name: string) => request('PATCH', `/api/workspaces/${id}`, { name }),
+  deleteWorkspace: (id: string) => request('DELETE', `/api/workspaces/${id}`),
+  createSheet: (workspaceId: string, name: string) => request<{ id: string }>('POST', `/api/workspaces/${workspaceId}/sheets`, { name }),
+
+  sheet: (id: string) => request<SheetPayload>('GET', s(id)),
+  updateSheet: (id: string, patch: { name?: string; settings?: SheetSettings }) => request<Sheet>('PATCH', s(id), patch),
+  deleteSheet: (id: string) => request('DELETE', s(id)),
+
+  addColumn: (id: string, col: { name: string; type: ColumnType; options?: ColumnOptions; formula?: string; afterColumnId?: string }) =>
+    request<{ columns: Column[]; rows: Row[] }>('POST', `${s(id)}/columns`, col),
+  updateColumn: (id: string, colId: string, patch: Partial<Pick<Column, 'name' | 'type' | 'options' | 'formula' | 'width' | 'isPrimary'>>) =>
+    request<{ columns: Column[]; rows: Row[] }>('PATCH', `${s(id)}/columns/${colId}`, patch),
+  deleteColumn: (id: string, colId: string) => request<{ columns: Column[]; rows: Row[] }>('DELETE', `${s(id)}/columns/${colId}`),
+  reorderColumns: (id: string, columnIds: string[]) => request<{ columns: Column[] }>('POST', `${s(id)}/columns/reorder`, { columnIds }),
+
+  addRow: (id: string, position: string, anchorRowId: string | null, cells: Record<string, unknown> = {}) =>
+    request<{ rowId: string; rows: Row[] }>('POST', `${s(id)}/rows`, { position, anchorRowId, cells }),
+  updateRow: (id: string, rowId: string, cells: Record<string, unknown>) => request<{ rows: Row[] }>('PATCH', `${s(id)}/rows/${rowId}`, { cells }),
+  deleteRow: (id: string, rowId: string) => request<{ rows: Row[] }>('DELETE', `${s(id)}/rows/${rowId}`),
+  rowOp: (id: string, rowId: string, op: 'indent' | 'outdent' | 'move-up' | 'move-down') => request<{ rows: Row[] }>('POST', `${s(id)}/rows/${rowId}/${op}`, {}),
+  moveRow: (id: string, rowId: string, parentId: string | null, index: number) => request<{ rows: Row[] }>('POST', `${s(id)}/rows/${rowId}/move`, { parentId, index }),
+
+  history: (id: string, rowId: string, columnId?: string) =>
+    request<AuditEntry[]>('GET', `${s(id)}/history?rowId=${rowId}${columnId ? `&columnId=${columnId}` : ''}`),
+  contacts: (id: string) => request<Contact[]>('GET', `${s(id)}/contacts`),
+
+  comments: (id: string, rowId: string) => request<Comment[]>('GET', `${s(id)}/rows/${rowId}/comments`),
+  addComment: (id: string, rowId: string, body: string) => request<Comment>('POST', `${s(id)}/rows/${rowId}/comments`, { body }),
+  deleteComment: (id: string, commentId: string) => request('DELETE', `${s(id)}/comments/${commentId}`),
+
+  attachments: (id: string, rowId: string) => request<Attachment[]>('GET', `${s(id)}/rows/${rowId}/attachments`),
+  async uploadAttachment(id: string, rowId: string, file: File): Promise<Attachment> {
+    const headers = { ...(await headerProvider()), 'content-type': 'application/octet-stream' };
+    const qs = new URLSearchParams({ fileName: file.name, contentType: file.type || 'application/octet-stream' });
+    const res = await fetch(`${s(id)}/rows/${rowId}/attachments?${qs}`, { method: 'POST', headers, body: file });
+    const data = await res.json();
+    if (!res.ok) throw new ApiError(res.status, data.error ?? res.statusText);
+    return data;
+  },
+  async downloadAttachment(id: string, att: Attachment) {
+    const res = await fetch(`${s(id)}/attachments/${att.id}/download`, { headers: await headerProvider() });
+    if (!res.ok) throw new ApiError(res.status, 'Download failed');
+    const url = URL.createObjectURL(await res.blob());
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = att.fileName;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  },
+  deleteAttachment: (id: string, attId: string) => request('DELETE', `${s(id)}/attachments/${attId}`),
+
+  shares: (scope: 'sheet' | 'workspace', id: string) => request<Share[]>('GET', `/api/${scope}s/${id}/shares`),
+  addShare: (scope: 'sheet' | 'workspace', id: string, body: { email: string; role: Role; expiresInDays: number | null; message?: string }) =>
+    request<Share>('POST', `/api/${scope}s/${id}/shares`, body),
+  updateShare: (scope: 'sheet' | 'workspace', id: string, shareId: string, body: { role?: Role; expiresInDays?: number | null }) =>
+    request<Share>('PATCH', `/api/${scope}s/${id}/shares/${shareId}`, body),
+  revokeShare: (scope: 'sheet' | 'workspace', id: string, shareId: string) => request('DELETE', `/api/${scope}s/${id}/shares/${shareId}`),
+
+  addSummaryField: (id: string, f: { name: string; type: ColumnType; options?: ColumnOptions; value?: unknown }) =>
+    request<SummaryField[]>('POST', `${s(id)}/summary-fields`, f),
+  updateSummaryField: (id: string, fieldId: string, patch: { value?: unknown; name?: string }) => request<SummaryField[]>('PATCH', `${s(id)}/summary-fields/${fieldId}`, patch),
+  deleteSummaryField: (id: string, fieldId: string) => request<SummaryField[]>('DELETE', `${s(id)}/summary-fields/${fieldId}`),
+
+  sendUpdateRequest: (id: string, rowId: string, body: { email: string; columnIds: string[]; message?: string; expiresInDays?: number }) =>
+    request<{ id: string; link: string; expiresAt: string }>('POST', `${s(id)}/rows/${rowId}/update-requests`, body),
+  updateRequests: (id: string) => request<UpdateRequestInfo[]>('GET', `${s(id)}/update-requests`),
+  revokeUpdateRequest: (id: string, reqId: string) => request('DELETE', `${s(id)}/update-requests/${reqId}`),
+
+  publicUpdateRequest: (token: string) => request<PublicUpdateRequest>('GET', `/api/public/update-requests/${encodeURIComponent(token)}`, undefined, { auth: false }),
+  submitUpdateRequest: (token: string, cells: Record<string, unknown>) =>
+    request<{ ok: boolean; changed: number }>('POST', `/api/public/update-requests/${encodeURIComponent(token)}`, { cells }, { auth: false }),
+};

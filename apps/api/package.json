@@ -1,0 +1,24 @@
+{
+  "name": "@gridworks/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "dist/server.js",
+  "scripts": {
+    "build": "tsc -b",
+    "test": "node ../../scripts/run-tests.mjs dist/test",
+    "start": "node dist/server.js"
+  },
+  "dependencies": {
+    "@azure/identity": "^4.5.0",
+    "@azure/storage-blob": "^12.26.0",
+    "@electric-sql/pglite": "^0.2.17",
+    "@gridworks/shared": "0.1.0",
+    "fastify": "^5.2.1",
+    "jose": "^5.9.6",
+    "pg": "^8.13.1"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.11.10"
+  }
+}

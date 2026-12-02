@@ -1,0 +1,104 @@
+import { useEffect, useState } from 'react';
+import type { Me } from '@gridworks/shared';
+import { api, setAuthHeaderProvider } from './api';
+import { createAuthClient, type AuthClient } from './auth';
+import { UserSwitcher } from './components/UserSwitcher';
+import { loadRuntimeConfig, PRODUCT_NAME, type RuntimeConfig } from './config';
+import { Home } from './pages/Home';
+import { SheetPage } from './pages/SheetPage';
+import { UpdateRequestPage } from './pages/UpdateRequestPage';
+import { Link, usePath } from './router';
+
+export function App() {
+  const path = usePath();
+  const publicToken = /^\/u\/([^/]+)$/.exec(path)?.[1];
+  if (publicToken) return <UpdateRequestPage token={decodeURIComponent(publicToken)} />;
+  return <AuthedApp path={path} />;
+}
+
+function AuthedApp({ path }: { path: string }) {
+  const [cfg, setCfg] = useState<RuntimeConfig | null>(null);
+  const [auth, setAuth] = useState<AuthClient | null>(null);
+  const [me, setMe] = useState<Me | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [devUser, setDevUser] = useState<string | null>(null);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const c = await loadRuntimeConfig();
+        const a = await createAuthClient(c);
+        setAuthHeaderProvider(() => a.headers());
+        setCfg(c);
+        setAuth(a);
+        setDevUser(a.currentEmail());
+      } catch (e) {
+        setError((e as Error).message);
+      }
+    })();
+  }, []);
+
+  useEffect(() => {
+    if (!auth) return;
+    if (auth.mode === 'oidc' && !auth.currentEmail()) return setMe(null);
+    api.me().then(setMe, (e) => setError(e.message));
+  }, [auth, devUser]);
+
+  if (error) return <div className="page-error">{error}</div>;
+  if (!cfg || !auth) return <div className="loading">Loading…</div>;
+
+  const sheetId = /^\/sheets\/([^/]+)/.exec(path)?.[1];
+
+  return (
+    <div className="app">
+      <header className="topbar">
+        <Link to="/" className="logo">
+          ▦ {PRODUCT_NAME}
+        </Link>
+        <span className="spacer" />
+        {auth.mode === 'dev' && devUser && (
+          <UserSwitcher
+            current={devUser}
+            onChange={(email) => {
+              auth.setDevUser?.(email);
+              setDevUser(email);
+            }}
+          />
+        )}
+        {me && (
+          <span className="me" title={me.email}>
+            {me.displayName} <span className={`tag ${me.userType}`}>{me.userType === 'external' ? 'External' : 'HDR'}</span>
+          </span>
+        )}
+        {auth.mode === 'oidc' && me && (
+          <button className="link light" onClick={() => auth.logout()}>
+            Sign out
+          </button>
+        )}
+      </header>
+      <main>
+        {auth.mode === 'oidc' && !me ? (
+          <div className="signin">
+            <h1>Sign in to {PRODUCT_NAME}</h1>
+            {auth.providers.some((p) => p.kind === 'workforce') && (
+              <button className="primary big" onClick={() => auth.login('workforce')}>
+                HDR staff sign-in
+              </button>
+            )}
+            {auth.providers.some((p) => p.kind === 'external') && (
+              <button className="big" onClick={() => auth.login('external')}>
+                Partner / guest sign-in
+              </button>
+            )}
+          </div>
+        ) : !me ? (
+          <div className="loading">Signing in…</div>
+        ) : sheetId ? (
+          <SheetPage key={sheetId} sheetId={sheetId} me={me} internalDomains={cfg.internalDomains} />
+        ) : (
+          <Home me={me} internalDomains={cfg.internalDomains} />
+        )}
+      </main>
+    </div>
+  );
+}

@@ -1,0 +1,119 @@
+import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+export interface OidcIssuerConfig {
+  kind: 'workforce' | 'external';
+  issuer: string;
+  audience: string;
+  jwksUri?: string;
+  /** Public SPA settings handed to the web app via /api/config. */
+  clientId?: string;
+  authority?: string;
+  scopes?: string[];
+}
+
+export interface Config {
+  port: number;
+  host: string;
+  authMode: 'dev' | 'oidc';
+  internalDomains: string[];
+  databaseUrl?: string;
+  databaseSsl: boolean;
+  pgliteDataDir?: string;
+  seedOnEmpty: boolean;
+  storage: {
+    driver: 'local' | 'azure';
+    localDir: string;
+    azureConnectionString?: string;
+    azureAccountUrl?: string;
+    container: string;
+  };
+  email: {
+    driver: 'console' | 'graph';
+    graphTenantId?: string;
+    graphClientId?: string;
+    graphClientSecret?: string;
+    graphSender?: string;
+  };
+  publicBaseUrl: string;
+  updateRequestSecret: string;
+  oidc: OidcIssuerConfig[];
+  webDistDir: string;
+  logLevel: string;
+  maxUploadBytes: number;
+}
+
+const list = (v: string | undefined, d: string[]) =>
+  v ? v.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean) : d;
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+  const authMode = (env.AUTH_MODE ?? 'dev') === 'oidc' ? 'oidc' : 'dev';
+  const port = Number(env.PORT ?? 3001);
+  const oidc: OidcIssuerConfig[] = [];
+  if (env.OIDC_WORKFORCE_ISSUER) {
+    oidc.push({
+      kind: 'workforce',
+      issuer: env.OIDC_WORKFORCE_ISSUER,
+      audience: env.OIDC_WORKFORCE_AUDIENCE ?? '',
+      jwksUri: env.OIDC_WORKFORCE_JWKS_URI,
+      clientId: env.OIDC_WORKFORCE_SPA_CLIENT_ID,
+      authority: env.OIDC_WORKFORCE_AUTHORITY,
+      scopes: list(env.OIDC_WORKFORCE_SCOPES, []),
+    });
+  }
+  if (env.OIDC_EXTERNAL_ISSUER) {
+    oidc.push({
+      kind: 'external',
+      issuer: env.OIDC_EXTERNAL_ISSUER,
+      audience: env.OIDC_EXTERNAL_AUDIENCE ?? '',
+      jwksUri: env.OIDC_EXTERNAL_JWKS_URI,
+      clientId: env.OIDC_EXTERNAL_SPA_CLIENT_ID,
+      authority: env.OIDC_EXTERNAL_AUTHORITY,
+      scopes: list(env.OIDC_EXTERNAL_SCOPES, []),
+    });
+  }
+  if (authMode === 'dev' && env.NODE_ENV === 'production' && env.ALLOW_DEV_AUTH !== 'true') {
+    throw new Error('AUTH_MODE=dev is refused when NODE_ENV=production (anyone could impersonate anyone). Set AUTH_MODE=oidc, or ALLOW_DEV_AUTH=true for a local demo container.');
+  }
+  const secret = env.UPDATE_REQUEST_SECRET ?? '';
+  if (authMode === 'oidc' && secret.length < 32) {
+    throw new Error('UPDATE_REQUEST_SECRET must be set (>= 32 chars) when AUTH_MODE=oidc');
+  }
+  const defaultWebDist = fileURLToPath(new URL('../../web/dist/', import.meta.url));
+  return {
+    port,
+    host: env.HOST ?? '0.0.0.0',
+    authMode,
+    internalDomains: list(env.INTERNAL_DOMAINS, ['hdrinc.com']),
+    databaseUrl: env.DATABASE_URL || undefined,
+    databaseSsl: env.DATABASE_SSL === 'true',
+    pgliteDataDir: env.PGLITE_DATA_DIR || undefined,
+    seedOnEmpty: (env.SEED_ON_EMPTY ?? (authMode === 'dev' ? 'true' : 'false')) === 'true',
+    storage: {
+      driver: env.STORAGE_DRIVER === 'azure' ? 'azure' : 'local',
+      localDir: env.STORAGE_LOCAL_DIR ?? './data/uploads',
+      azureConnectionString: env.AZURE_STORAGE_CONNECTION_STRING || undefined,
+      azureAccountUrl: env.AZURE_STORAGE_ACCOUNT_URL || undefined,
+      container: env.AZURE_STORAGE_CONTAINER ?? 'attachments',
+    },
+    email: {
+      driver: env.EMAIL_DRIVER === 'graph' ? 'graph' : 'console',
+      graphTenantId: env.GRAPH_TENANT_ID,
+      graphClientId: env.GRAPH_CLIENT_ID,
+      graphClientSecret: env.GRAPH_CLIENT_SECRET,
+      graphSender: env.GRAPH_SENDER,
+    },
+    publicBaseUrl: (env.PUBLIC_BASE_URL ?? `http://localhost:${env.WEB_PORT ?? 5173}`).replace(/\/$/, ''),
+    updateRequestSecret: secret || 'dev-only-insecure-update-request-secret-change-me',
+    oidc,
+    webDistDir: env.WEB_DIST_DIR ?? defaultWebDist,
+    logLevel: env.LOG_LEVEL ?? 'info',
+    maxUploadBytes: Number(env.MAX_UPLOAD_MB ?? 50) * 1024 * 1024,
+  };
+}
+
+/** Load ./.env (Node >= 20.12) without adding a dotenv dependency. */
+export function loadDotEnv(path = '.env'): void {
+  const loader = (process as unknown as { loadEnvFile?: (p: string) => void }).loadEnvFile;
+  if (loader && existsSync(path)) loader(path);
+}

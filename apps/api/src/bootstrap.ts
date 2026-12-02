@@ -1,0 +1,29 @@
+import { mkdir } from 'node:fs/promises';
+import type { Config } from './config.js';
+import type { AppContext } from './context.js';
+import { createAuthenticator } from './auth/index.js';
+import { createDb } from './db/index.js';
+import { migrate } from './db/migrate.js';
+import { createEmailSender } from './email/index.js';
+import { createStorage } from './storage/index.js';
+import { isEmpty, seedDemo } from './seed.js';
+
+/** Create DB + drivers, run migrations, and seed demo data when configured and empty. */
+export async function createContext(cfg: Config, log: (m: string) => void = console.log): Promise<AppContext> {
+  if (!cfg.databaseUrl && cfg.pgliteDataDir && cfg.pgliteDataDir !== 'memory://') {
+    await mkdir(cfg.pgliteDataDir, { recursive: true });
+  }
+  const db = await createDb({ databaseUrl: cfg.databaseUrl, pgliteDataDir: cfg.pgliteDataDir, ssl: cfg.databaseSsl });
+  await migrate(db, undefined, log);
+  if (cfg.seedOnEmpty && (await isEmpty(db))) {
+    await seedDemo(db);
+    log('seeded demo data');
+  }
+  return {
+    cfg,
+    db,
+    storage: createStorage(cfg.storage),
+    email: createEmailSender(cfg.email, log),
+    auth: createAuthenticator(cfg, db),
+  };
+}

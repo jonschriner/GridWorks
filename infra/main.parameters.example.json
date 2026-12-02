@@ -1,0 +1,20 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "appName": { "value": "gridworks" },
+    "environmentName": { "value": "dev" },
+    "appServiceSku": { "value": "B1" },
+    "internalDomains": { "value": "hdrinc.com" },
+    "workforceTenantId": { "value": "<hdr-workforce-tenant-guid>" },
+    "workforceApiAudience": { "value": "<gridworks-api-app-client-id>" },
+    "workforceSpaClientId": { "value": "<gridworks-spa-app-client-id>" },
+    "workforceScopes": { "value": "api://<gridworks-api-app-client-id>/access_as_user" },
+    "externalIssuer": { "value": "https://<external-tenant-guid>.ciamlogin.com/<external-tenant-guid>/v2.0" },
+    "externalApiAudience": { "value": "<external-api-app-client-id>" },
+    "externalSpaClientId": { "value": "<external-spa-app-client-id>" },
+    "externalAuthority": { "value": "https://<external-subdomain>.ciamlogin.com/" },
+    "externalScopes": { "value": "api://<external-api-app-client-id>/access_as_user" },
+    "emailDriver": { "value": "console" }
+  }
+}

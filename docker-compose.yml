@@ -1,0 +1,46 @@
+# Local infrastructure for "real" dev (instead of in-process PGlite).
+#   docker compose up -d db                 -> Postgres on localhost:5432
+#   docker compose --profile azure up -d    -> also Azurite (Azure Blob emulator) on :10000
+#   docker compose --profile app up --build -> also the production container on :8080
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: gridworks
+      POSTGRES_PASSWORD: gridworks
+      POSTGRES_DB: gridworks
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gridworks -d gridworks"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  azurite:
+    image: mcr.microsoft.com/azure-storage/azurite
+    profiles: ["azure"]
+    command: azurite-blob --blobHost 0.0.0.0 --loose
+    ports:
+      - "10000:10000"
+
+  app:
+    build: .
+    profiles: ["app"]
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://gridworks:gridworks@db:5432/gridworks
+      AUTH_MODE: dev
+      ALLOW_DEV_AUTH: "true"  # local demo only
+      SEED_ON_EMPTY: "true"
+      PUBLIC_BASE_URL: http://localhost:8080
+      STORAGE_LOCAL_DIR: /home/node/uploads
+    ports:
+      - "8080:8080"
+
+volumes:
+  pgdata:
