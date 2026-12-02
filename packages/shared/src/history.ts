@@ -191,3 +191,42 @@ export function planTreeRestore(
   if (op === 'outdent') siblings.slice(index + 1).forEach((f, i) => steps.push({ rowId: f.id, parentId: row.parentId, index: index + 1 + i }));
   return steps;
 }
+
+type OutlineRow = { id: string; parentId: string | null; depth: number; cells: Record<string, CellRaw> };
+
+/** `ids` plus all of their descendants, in outline order (rows must be in outline order). */
+export function withDescendants(rows: { id: string; depth: number }[], ids: Iterable<string>): string[] {
+  const want = new Set(ids);
+  const out: string[] = [];
+  let rootDepth = -1;
+  for (const r of rows) {
+    if (rootDepth >= 0 && r.depth > rootDepth) {
+      out.push(r.id);
+      continue;
+    }
+    rootDepth = -1;
+    if (want.has(r.id)) {
+      rootDepth = r.depth;
+      out.push(r.id);
+    }
+  }
+  return out;
+}
+
+/** Snapshots (in outline order) of the given rows, with the sibling context needed to restore them. */
+export function snapshotRows(rows: OutlineRow[], ids: Iterable<string>): RowSnapshot[] {
+  const want = new Set(ids);
+  const byParent = new Map<string | null, OutlineRow[]>();
+  for (const r of rows) {
+    const list = byParent.get(r.parentId);
+    if (list) list.push(r);
+    else byParent.set(r.parentId, [r]);
+  }
+  return rows
+    .filter((r) => want.has(r.id))
+    .map((r) => {
+      const sibs = byParent.get(r.parentId)!;
+      const i = sibs.indexOf(r);
+      return { id: r.id, parentId: r.parentId, prevSiblingId: i > 0 ? sibs[i - 1].id : null, nextSiblingIds: sibs.slice(i + 1).map((x) => x.id), cells: { ...r.cells } };
+    });
+}

@@ -103,6 +103,10 @@ export interface FormatPatch {
   underline?: boolean | null;
   strikethrough?: boolean | null;
 }
+export interface BulkCellsBody {
+  updates: { rowId: string; cells: Record<string, unknown> }[];
+  newRows?: { cells: Record<string, unknown>; position?: string; anchorRowId?: string; anchorIndex?: number }[];
+}
 export interface FormatTarget {
   rowIds?: string[];
   columnIds?: string[];
@@ -142,6 +146,8 @@ export const api = {
     request<{ rowId: string; rows: Row[] }>('POST', `${s(id)}/rows`, { position, anchorRowId, cells }),
   updateRow: (id: string, rowId: string, cells: Record<string, unknown>) => request<{ rows: Row[] }>('PATCH', `${s(id)}/rows/${rowId}`, { cells }),
   deleteRow: (id: string, rowId: string) => request<{ rows: Row[] }>('DELETE', `${s(id)}/rows/${rowId}`),
+  deleteRows: (id: string, rowIds: string[]) => request<{ rows: Row[] }>('POST', `${s(id)}/rows/delete`, { rowIds }),
+  bulkCells: (id: string, body: BulkCellsBody) => request<{ rows: Row[]; createdRowIds: string[] }>('POST', `${s(id)}/cells/bulk`, body),
   rowOp: (id: string, rowId: string, op: 'indent' | 'outdent' | 'move-up' | 'move-down') => request<{ rows: Row[] }>('POST', `${s(id)}/rows/${rowId}/${op}`, {}),
   moveRow: (id: string, rowId: string, parentId: string | null, index: number) => request<{ rows: Row[] }>('POST', `${s(id)}/rows/${rowId}/move`, { parentId, index }),
   sortRowsPermanently: (id: string, keys: SortKey[]) => request<{ rows: Row[] }>('POST', `${s(id)}/sort`, { keys }),

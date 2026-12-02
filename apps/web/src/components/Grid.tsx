@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { flexRender, getCoreRowModel, useReactTable, type ColumnDef, type ColumnSizingState } from '@tanstack/react-table';
-import type { CellRaw, Column, Row, SortKey } from '@gridworks/shared';
+import { fillTarget, fullRange, idRange, inRange, rangeOf, stepPos, type CellPos, type CellRaw, type CellRange, type Column, type FillDir, type Row, type SortKey } from '@gridworks/shared';
 import { CellEditor, type CommitMove } from './CellEditor';
 import { CellView } from './CellView';
 
@@ -26,7 +26,7 @@ interface Props {
   onCommit: (rowId: string, colId: string, value: unknown) => void;
   onRowCommand: (cmd: RowCommand, rowId: string) => void;
   onOpenRow: (rowId: string) => void;
-  onColumnMenu: (colId: string) => void;
+  onColumnMenu: (colId: string, anchor: DOMRect) => void;
   onResizeColumn: (colId: string, width: number) => void;
   onDropRow: (draggedId: string, targetId: string) => void;
   onAddColumn: () => void;
@@ -45,11 +45,29 @@ interface Props {
   revealToken: number;
   /** Resolves conditional + static cell formatting for a row; undefined when the sheet has none. */
   cellStyles?: (row: Row) => Record<string, CSSProperties> | undefined;
+  /** Opposite corner of the selected cell range (the active cell is the other corner). */
+  extent?: Selection | null;
+  onExtent?: (s: Selection | null) => void;
+  /** Rows selected through their row numbers (ctrl/shift+click). */
+  selectedRows?: ReadonlySet<string>;
+  onSelectRows?: (ids: Set<string>) => void;
+  /** Ids of columns frozen at the left (a prefix of `columns`). */
+  frozenIds?: ReadonlySet<string>;
+  /** Text for the clipboard (cut clears the source afterwards); null when nothing is selected. */
+  onCopy?: (cut: boolean) => string | null;
+  onPaste?: (text: string) => void;
+  onClear?: () => void;
+  onFillKey?: (dir: 'down' | 'right') => void;
+  onFillDrag?: (source: CellRange, target: CellRange, dir: FillDir) => void;
+  onUndo?: () => void;
+  onRedo?: () => void;
 }
 
 const ROW_H = 32;
 const OVERSCAN = 12;
 const ROWNUM_W = 64;
+
+const isTextInput = (t: EventTarget | null) => t instanceof HTMLElement && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
 
 export function Grid(props: Props) {
   const { columns, rows, selected, onSelect, canEdit } = props;
@@ -60,6 +78,10 @@ export function Grid(props: Props) {
   const [sizing, setSizing] = useState<ColumnSizingState>({});
   const [dragId, setDragId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
+  const [fillPreview, setFillPreview] = useState<CellRange | null>(null);
+  const rowAnchor = useRef<string | null>(null);
+  const extent = props.extent ?? null;
+  const selectedRows = props.selectedRows;
 
   const contactNames = useMemo(() => new Map(props.contacts.map((c) => [c.email, c.displayName])), [props.contacts]);
 
@@ -145,19 +167,166 @@ export function Grid(props: Props) {
     else if (left + width > el.scrollLeft + el.clientWidth) el.scrollLeft = left + width - el.clientWidth;
   }, [props.revealToken]);
 
+  const colWidth = (i: number) => sizing[columns[i].id] ?? columns[i].width;
+  const frozenLeft = useMemo(() => {
+    const lefts = new Map<string, number>();
+    let x = ROWNUM_W;
+    for (const c of columns) {
+      if (!props.frozenIds?.has(c.id)) break;
+      lefts.set(c.id, x);
+      x += sizing[c.id] ?? c.width;
+    }
+    return { lefts, width: x };
+  }, [columns, sizing, props.frozenIds]);
+  const lastFrozenId = useMemo(() => [...frozenLeft.lefts.keys()].pop() ?? null, [frozenLeft]);
+
+  const ensureCol = (ci: number) => {
+    const el = scrollRef.current;
+    if (!el || ci < 0 || ci >= columns.length || frozenLeft.lefts.has(columns[ci].id)) return;
+    let left = ROWNUM_W;
+    for (let i = 0; i < ci; i++) left += colWidth(i);
+    const width = colWidth(ci);
+    if (left < el.scrollLeft + frozenLeft.width) el.scrollLeft = left - frozenLeft.width;
+    else if (left + width > el.scrollLeft + el.clientWidth) el.scrollLeft = left + width - el.clientWidth;
+  };
+
+  const posOf = (s: Selection | null | undefined): CellPos | null => {
+    if (!s) return null;
+    const r = rowIndex.get(s.rowId);
+    const c = colIndex.get(s.colId);
+    return r === undefined || c === undefined ? null : { r, c };
+  };
+  const selOf = (p: CellPos): Selection => ({ rowId: rows[p.r].id, colId: columns[p.c].id });
+  const anchorPos = posOf(selected);
+  const extentPos = posOf(extent);
+  const range: CellRange | null = anchorPos ? rangeOf(anchorPos, extentPos ?? anchorPos) : null;
+  const multi = !!range && (range.r1 !== range.r2 || range.c1 !== range.c2);
+  const hasRowSel = !!selectedRows && selectedRows.size > 0;
+  const showFillHandle = canEdit && !!range && !editing && !hasRowSel && !!props.onFillDrag;
+
+  const clearRows = () => {
+    if (selectedRows?.size) props.onSelectRows?.(new Set());
+  };
+  const pick = (sel: Selection, ext: Selection | null = null) => {
+    onSelect(sel);
+    props.onExtent?.(ext);
+    clearRows();
+  };
+
   const move = useCallback(
-    (dr: number, dc: number) => {
+    (dr: number, dc: number, extend = false) => {
       if (!rows.length || !columns.length) return;
-      const r = selected ? rowIndex.get(selected.rowId) ?? 0 : 0;
-      const c = selected ? colIndex.get(selected.colId) ?? 0 : 0;
+      const base = extend ? extentPos ?? anchorPos : anchorPos;
+      const r = base?.r ?? 0;
+      const c = base?.c ?? 0;
       const nr = Math.max(0, Math.min(rows.length - 1, r + dr));
       const nc = Math.max(0, Math.min(columns.length - 1, c + dc));
       const sel = { rowId: rows[nr].id, colId: columns[nc].id };
-      onSelect(sel);
+      if (extend && anchorPos) {
+        props.onExtent?.(sel);
+        clearRows();
+      } else pick(sel);
       ensureVisible(sel.rowId);
+      ensureCol(nc);
     },
-    [rows, columns, selected, rowIndex, colIndex, onSelect, ensureVisible],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [rows, columns, selected, extent, rowIndex, colIndex, onSelect, ensureVisible, frozenLeft, sizing, selectedRows],
   );
+
+  const selectAll = () => {
+    if (!rows.length || !columns.length) return;
+    pick({ rowId: rows[0].id, colId: columns[0].id }, { rowId: rows[rows.length - 1].id, colId: columns[columns.length - 1].id });
+  };
+
+  // Pointer -> cell position, honouring scroll and clamping to the grid.
+  const posAt = (clientX: number, clientY: number): CellPos => {
+    const el = scrollRef.current!;
+    const rect = el.getBoundingClientRect();
+    const y = clientY - rect.top + el.scrollTop - ROW_H;
+    const x = clientX - rect.left + el.scrollLeft - ROWNUM_W;
+    const r = Math.max(0, Math.min(rows.length - 1, Math.floor(y / ROW_H)));
+    let c = 0;
+    let acc = 0;
+    for (let i = 0; i < columns.length; i++) {
+      acc += colWidth(i);
+      c = i;
+      if (x < acc) break;
+    }
+    return { r, c };
+  };
+
+  // Click-drag selection and the fill handle share one window-level drag loop.
+  const startDrag = (kind: 'select' | 'fill', source: CellRange | null) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    let last = { x: 0, y: 0 };
+    let timer = 0;
+    const apply = () => {
+      const p = posAt(last.x, last.y);
+      if (kind === 'select') {
+        props.onExtent?.(selOf(p));
+      } else if (source) {
+        const f = fillTarget(source, p);
+        setFillPreview(f ? { r1: Math.min(f.target.r1, source.r1), r2: Math.max(f.target.r2, source.r2), c1: Math.min(f.target.c1, source.c1), c2: Math.max(f.target.c2, source.c2) } : null);
+      }
+    };
+    const onMove = (e: MouseEvent) => {
+      last = { x: e.clientX, y: e.clientY };
+      const rect = el.getBoundingClientRect();
+      if (timer) window.clearInterval(timer);
+      timer = 0;
+      const dy = e.clientY < rect.top + ROW_H * 1.5 ? -24 : e.clientY > rect.bottom - 20 ? 24 : 0;
+      const dx = e.clientX < rect.left + frozenLeft.width + 20 ? -24 : e.clientX > rect.right - 20 ? 24 : 0;
+      if (dx || dy) {
+        timer = window.setInterval(() => {
+          el.scrollTop += dy;
+          el.scrollLeft += dx;
+          apply();
+        }, 40);
+      }
+      apply();
+    };
+    const onUp = (e: MouseEvent) => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      if (timer) window.clearInterval(timer);
+      if (kind === 'fill' && source) {
+        const f = fillTarget(source, posAt(e.clientX, e.clientY));
+        setFillPreview(null);
+        if (f) {
+          props.onFillDrag?.(source, f.target, f.dir);
+          const t = f.target;
+          props.onSelect(selOf({ r: Math.min(t.r1, source.r1), c: Math.min(t.c1, source.c1) }));
+          props.onExtent?.(selOf({ r: Math.max(t.r2, source.r2), c: Math.max(t.c2, source.c2) }));
+        }
+      }
+      focusGrid();
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const onRowNumClick = (e: React.MouseEvent, row: Row) => {
+    const ids = rows.map((r) => r.id);
+    const next = new Set(selectedRows ?? []);
+    if (e.shiftKey && (rowAnchor.current || selected)) {
+      const from = rowAnchor.current ?? selected!.rowId;
+      next.clear();
+      idRange(ids, from, row.id).forEach((id) => next.add(id));
+    } else if (e.ctrlKey || e.metaKey) {
+      if (next.has(row.id)) next.delete(row.id);
+      else next.add(row.id);
+      rowAnchor.current = row.id;
+    } else {
+      next.clear();
+      next.add(row.id);
+      rowAnchor.current = row.id;
+    }
+    props.onSelectRows?.(next);
+    onSelect({ rowId: row.id, colId: selected?.colId ?? columns[0]?.id ?? '' });
+    props.onExtent?.(null);
+    focusGrid();
+  };
 
   const editable = (col: Column) => canEdit && col.type !== 'formula';
   const rawOf = (rowId: string, colId: string): CellRaw | undefined => rows[rowIndex.get(rowId) ?? -1]?.cells[colId];
@@ -173,21 +342,43 @@ export function Grid(props: Props) {
   };
 
   const onKeyDown = (e: React.KeyboardEvent) => {
-    if (editing) return;
+    if (editing || isTextInput(e.target)) return;
     const sel = selected;
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && !e.altKey) {
+      const k = e.key.toLowerCase();
+      if (k === 'a') {
+        e.preventDefault();
+        return selectAll();
+      }
+      if (k === 'z') {
+        e.preventDefault();
+        return e.shiftKey ? props.onRedo?.() : props.onUndo?.();
+      }
+      if (k === 'y') {
+        e.preventDefault();
+        return props.onRedo?.();
+      }
+      if ((k === 'd' || k === 'r') && canEdit) {
+        e.preventDefault();
+        return props.onFillKey?.(k === 'd' ? 'down' : 'right');
+      }
+      // Ctrl+C/X/V are handled by the native clipboard events below.
+      return;
+    }
     switch (e.key) {
       case 'ArrowUp':
         e.preventDefault();
-        return move(-1, 0);
+        return move(-1, 0, e.shiftKey);
       case 'ArrowDown':
         e.preventDefault();
-        return move(1, 0);
+        return move(1, 0, e.shiftKey);
       case 'ArrowLeft':
         e.preventDefault();
-        return move(0, -1);
+        return move(0, -1, e.shiftKey);
       case 'ArrowRight':
         e.preventDefault();
-        return move(0, 1);
+        return move(0, 1, e.shiftKey);
       case 'Tab':
         if (!sel) return;
         e.preventDefault();
@@ -206,15 +397,17 @@ export function Grid(props: Props) {
         return;
       case 'Delete':
       case 'Backspace': {
-        if (!sel) return;
-        const col = columns[colIndex.get(sel.colId) ?? -1];
-        if (col && editable(col)) {
-          e.preventDefault();
-          props.onCommit(sel.rowId, sel.colId, col.type === 'checkbox' ? false : null);
-        }
+        if (!sel || !canEdit) return;
+        e.preventDefault();
+        props.onClear?.();
         return;
       }
       case 'Escape':
+        if (multi || hasRowSel) {
+          clearRows();
+          props.onExtent?.(null);
+          return;
+        }
         return onSelect(null);
     }
     if (sel && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -240,20 +433,45 @@ export function Grid(props: Props) {
     else if (moveDir === 'left') move(0, -1);
   };
 
+  const onClipboard = (e: React.ClipboardEvent, kind: 'copy' | 'cut' | 'paste') => {
+    if (editing || isTextInput(e.target)) return;
+    if (kind === 'paste') {
+      const text = e.clipboardData.getData('text/plain');
+      if (!canEdit || !text) return;
+      e.preventDefault();
+      props.onPaste?.(text);
+      return;
+    }
+    const text = props.onCopy?.(kind === 'cut' && canEdit);
+    if (text === null || text === undefined) return;
+    e.preventDefault();
+    e.clipboardData.setData('text/plain', text);
+  };
+
   return (
-    <div className="grid-scroll" ref={scrollRef} tabIndex={0} onKeyDown={onKeyDown} onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}>
+    <div
+      className="grid-scroll"
+      ref={scrollRef}
+      tabIndex={0}
+      onKeyDown={onKeyDown}
+      onCopy={(e) => onClipboard(e, 'copy')}
+      onCut={(e) => onClipboard(e, 'cut')}
+      onPaste={(e) => onClipboard(e, 'paste')}
+      onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+    >
       <div className="grid" style={{ width: totalWidth, height: (tableRows.length + 1) * ROW_H + 80 }}>
         <div className="grid-header" style={{ height: ROW_H }}>
-          <div className="grid-rownum grid-corner" style={{ width: ROWNUM_W }} />
+          <div className="grid-rownum grid-corner" style={{ width: ROWNUM_W }} onClick={selectAll} title="Select all" />
           {headers.map((h) => {
             const col = h.column.columnDef.meta as Column;
             const level = props.sortKeys.findIndex((k) => k.columnId === col.id);
             const dir = level >= 0 ? props.sortKeys[level].direction : null;
+            const fl = frozenLeft.lefts.get(col.id);
             return (
               <div
                 key={h.id}
-                className={`grid-th${col.isPrimary ? ' primary' : ''}`}
-                style={{ width: h.getSize() }}
+                className={`grid-th${col.isPrimary ? ' primary' : ''}${fl !== undefined ? ' frozen' : ''}${col.id === lastFrozenId ? ' frozen-last' : ''}`}
+                style={{ width: h.getSize(), ...(fl !== undefined ? { left: fl } : null) }}
                 title={col.formula ? `=${col.formula}` : col.type}
                 aria-sort={dir === 'asc' ? 'ascending' : dir === 'desc' ? 'descending' : 'none'}
               >
@@ -267,7 +485,7 @@ export function Grid(props: Props) {
                     </span>
                   )}
                 </button>
-                <button className="th-menu" onClick={() => props.onColumnMenu(col.id)} title="Column options" aria-label={`Column options for ${col.name}`}>
+                <button className="th-menu" onClick={(e) => props.onColumnMenu(col.id, e.currentTarget.getBoundingClientRect())} title="Column options" aria-label={`Column options for ${col.name}`}>
                   ▾
                 </button>
                 <div
@@ -290,11 +508,13 @@ export function Grid(props: Props) {
           const row = tr.original;
           const isParent = props.hasChildren.has(row.id);
           const rowSelected = selected?.rowId === row.id;
+          const rowPicked = !!selectedRows?.has(row.id);
+          const ri = tr.index;
           const formats = props.cellStyles?.(row);
           return (
             <div
               key={row.id}
-              className={`grid-row${rowSelected ? ' selected' : ''}${isParent ? ' parent' : ''}${props.dimmedIds.has(row.id) ? ' dimmed' : ''}${dropTarget === row.id ? ' drop-target' : ''}`}
+              className={`grid-row${rowSelected ? ' selected' : ''}${rowPicked ? ' row-picked' : ''}${isParent ? ' parent' : ''}${props.dimmedIds.has(row.id) ? ' dimmed' : ''}${dropTarget === row.id ? ' drop-target' : ''}`}
               style={{ height: ROW_H }}
               onDragOver={(e) => {
                 if (dragId && dragId !== row.id) {
@@ -323,16 +543,29 @@ export function Grid(props: Props) {
                   setDragId(null);
                   setDropTarget(null);
                 }}
-                onClick={() => props.onOpenRow(row.id)}
-                title={canEdit && props.canRestructure ? 'Drag to move · click for comments, attachments & history' : 'Comments, attachments & history'}
+                onClick={(e) => onRowNumClick(e, row)}
+                onDoubleClick={() => props.onOpenRow(row.id)}
+                title={canEdit && props.canRestructure ? 'Click to select · ctrl/shift+click for more · drag to move · double-click for comments, attachments & history' : 'Click to select · double-click for comments, attachments & history'}
               >
                 <span className="rownum">{props.rowNumbers.get(row.id)}</span>
-                {row.commentCount > 0 && <span className="badge" title={`${row.commentCount} comment(s)`}>💬{row.commentCount}</span>}
-                {row.attachmentCount > 0 && <span className="badge" title={`${row.attachmentCount} attachment(s)`}>📎{row.attachmentCount}</span>}
+                {row.commentCount > 0 && (
+                  <span className="badge" title={`${row.commentCount} comment(s)`} onClick={(e) => { e.stopPropagation(); props.onOpenRow(row.id); }}>
+                    💬{row.commentCount}
+                  </span>
+                )}
+                {row.attachmentCount > 0 && (
+                  <span className="badge" title={`${row.attachmentCount} attachment(s)`} onClick={(e) => { e.stopPropagation(); props.onOpenRow(row.id); }}>
+                    📎{row.attachmentCount}
+                  </span>
+                )}
               </div>
-              {tr.getVisibleCells().map((cell) => {
+              {tr.getVisibleCells().map((cell, ci) => {
                 const col = cell.column.columnDef.meta as Column;
                 const isSel = rowSelected && selected?.colId === col.id;
+                const inSel = !!range && multi && inRange(range, ri, ci);
+                const inFill = !!fillPreview && inRange(fillPreview, ri, ci) && !(range && inRange(range, ri, ci));
+                const isCorner = showFillHandle && range!.r2 === ri && range!.c2 === ci;
+                const fl = frozenLeft.lefts.get(col.id);
                 const isEditing = editing?.rowId === row.id && editing.colId === col.id;
                 const raw = row.cells[col.id];
                 const hasCellFormula = typeof raw === 'string' && raw.startsWith('=');
@@ -341,10 +574,20 @@ export function Grid(props: Props) {
                 return (
                   <div
                     key={cell.id}
-                    className={`grid-td${isSel ? ' active' : ''}${isHit ? ' find-hit' : ''}${isCurrentHit ? ' find-current' : ''}${col.type === 'formula' || hasCellFormula ? ' computed' : ''}${col.type === 'number' || col.type === 'percent' || (col.type === 'formula' && col.options.format !== 'text') ? ' num' : ''}`}
-                    style={{ width: cell.column.getSize(), ...formats?.[col.id] }}
-                    onMouseDown={() => {
-                      if (!isSel) onSelect({ rowId: row.id, colId: col.id });
+                    className={`grid-td${isSel ? ' active' : ''}${inSel ? ' in-range' : ''}${inFill ? ' in-fill' : ''}${fl !== undefined ? ' frozen' : ''}${col.id === lastFrozenId ? ' frozen-last' : ''}${isHit ? ' find-hit' : ''}${isCurrentHit ? ' find-current' : ''}${col.type === 'formula' || hasCellFormula ? ' computed' : ''}${col.type === 'number' || col.type === 'percent' || (col.type === 'formula' && col.options.format !== 'text') ? ' num' : ''}`}
+                    style={{ width: cell.column.getSize(), ...formats?.[col.id], ...(fl !== undefined ? { left: fl } : null) }}
+                    onMouseDown={(e) => {
+                      if (e.button !== 0 || isEditing) return;
+                      const target = { rowId: row.id, colId: col.id };
+                      if (e.shiftKey && selected) {
+                        e.preventDefault();
+                        props.onExtent?.(target);
+                        clearRows();
+                        startDrag('select', null);
+                        return;
+                      }
+                      if (!isSel || extent || hasRowSel) pick(target);
+                      startDrag('select', null);
                     }}
                     onDoubleClick={() => startEdit({ rowId: row.id, colId: col.id })}
                   >
@@ -387,6 +630,7 @@ export function Grid(props: Props) {
                         />
                       </span>
                     )}
+                    {isCorner && <span className="fill-handle" onMouseDown={(e) => { e.stopPropagation(); e.preventDefault(); startDrag('fill', range); }} title="Drag to fill" />}
                   </div>
                 );
               })}

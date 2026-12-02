@@ -1,32 +1,61 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   applyFilter,
   can,
   columnKind,
+  copyGrid,
+  describeSkips,
   emptyFilter,
   findMatches,
+  formatGroups,
   hideCollapsed,
+  HistoryStack,
   localDayKey,
+  MAX_FROZEN_COLUMNS,
   parseFilterDefinition,
+  parseTsv,
+  planClear,
+  planFill,
+  planFillKey,
+  planPaste,
+  planRestore,
+  planTreeRestore,
+  rangeOf,
+  rangeTarget,
+  remapRowIds,
+  resolveColumnView,
+  rowsTarget,
+  serializeTsv,
+  snapshotRows,
   sortRows,
   stepMatch,
   usableSortKeys,
+  withDescendants,
+  type CellRange,
+  type CellRaw,
   type CellStyle,
   type CellValue,
   type CfRule,
   type Column,
+  type EditPlan,
+  type FillDir,
   type FilterDefinition,
+  type HistoryEntry,
   type Me,
   type Row,
+  type RowSnapshot,
   type SavedFilter,
+  type SelectionTarget,
   type SheetPayload,
   type SheetSettings,
   type SortKey,
+  type StylePatch,
 } from '@gridworks/shared';
 import { api, type Contact, type FormatPatch } from '../api';
 import { AutomationDialog } from '../components/AutomationDialog';
 import { CardView } from '../components/CardView';
 import { ColumnDialog } from '../components/ColumnDialog';
+import { ColumnHeaderMenu, HiddenColumnsMenu } from '../components/ColumnMenus';
 import { FilterDialog, type FilterDraftSource } from '../components/FilterDialog';
 import { FilterMenu } from '../components/FilterMenu';
 import { FindBar } from '../components/FindBar';
@@ -88,6 +117,15 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
   const [view, setView] = useState<View>(() => (localStorage.getItem(`gridworks.view.${sheetId}`) as View) || 'grid');
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [selected, setSelected] = useState<Selection | null>(null);
+  const [extent, setExtent] = useState<Selection | null>(null);
+  const [selectedRows, setSelectedRows] = useState<Set<string>>(new Set());
+  const history = useRef(new HistoryStack<HistoryEntry>());
+  const historyBusy = useRef(false);
+  const [, setHistoryTick] = useState(0);
+  const touchHistory = () => setHistoryTick((n) => n + 1);
+  const colViewKey = `gridworks.cols.${me.email}.${sheetId}`;
+  const [localView, setLocalView] = useState<{ frozenColumns?: number; hiddenColumns?: string[] }>(() => readStored(colViewKey, (o) => (typeof o === 'object' && o !== null ? (o as { frozenColumns?: number; hiddenColumns?: string[] }) : null)) ?? {});
+  const [colMenu, setColMenu] = useState<{ colId: string; anchor: DOMRect } | null>(null);
   const [panel, setPanel] = useState<'row' | 'summary' | null>(null);
   const [panelRowId, setPanelRowId] = useState<string | null>(null);
   const [columnDialog, setColumnDialog] = useState<{ column: Column | null } | null>(null);
@@ -118,6 +156,11 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
   }, [sheetId]);
   useEffect(() => {
     setData(null);
+    setSelected(null);
+    setExtent(null);
+    setSelectedRows(new Set());
+    history.current.clear();
+    touchHistory();
     load();
   }, [load, me.email]);
   useEffect(() => localStorage.setItem(`gridworks.view.${sheetId}`, view), [view, sheetId]);
@@ -173,6 +216,7 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
   const dimmedIds = useMemo(() => new Set(filtered.active ? filtered.rows.filter((r) => !filtered.matchIds.has(r.id)).map((r) => r.id) : []), [filtered]);
   const cellStyles = useCellStyles(columns, data?.cfRules, data?.cellFormats);
   const rowNumbers = useMemo(() => new Map(rows.map((r, i) => [r.id, i + 1])), [rows]);
+  const visibleIndex = useMemo(() => new Map(visibleRows.map((r, i) => [r.id, i])), [visibleRows]);
   const viewSorted = activeSort.length > 0;
 
   const findDisplay = useCallback(
@@ -204,6 +248,8 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
     const m = matches[index];
     if (m) {
       setSelected({ rowId: m.rowId, colId: m.columnId });
+      setExtent(null);
+      setSelectedRows((r) => (r.size ? new Set() : r));
       setRevealToken((n) => n + 1);
     }
   };
@@ -235,6 +281,12 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
     defineSummary: can(role, userType, 'editSummaryDefinitions'),
   };
 
+  const settings = data?.sheet.settings;
+  const effView = perm.editCells ? { frozenColumns: settings?.frozenColumns, hiddenColumns: settings?.hiddenColumns } : { frozenColumns: localView.frozenColumns ?? settings?.frozenColumns, hiddenColumns: localView.hiddenColumns ?? settings?.hiddenColumns };
+  const colView = useMemo(() => resolveColumnView(columns, effView.frozenColumns, effView.hiddenColumns), [columns, effView.frozenColumns, effView.hiddenColumns]);
+  const vcols = colView.visible;
+  const vcolIndex = useMemo(() => new Map(vcols.map((c, i) => [c.id, i])), [vcols]);
+
   const selectedRow = rows.find((r) => r.id === selected?.rowId) ?? null;
   const selectedCol = columns.find((c) => c.id === selected?.colId) ?? null;
   useEffect(() => {
@@ -253,20 +305,175 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
   }
   if (!data) return <div className="loading">Loading sheet…</div>;
 
+  const pickCell = (s: Selection | null) => {
+    setSelected(s);
+    setExtent(null);
+    setSelectedRows((r) => (r.size ? new Set() : r));
+  };
+
+  const record = (e: HistoryEntry) => {
+    history.current.push(e);
+    touchHistory();
+  };
+  const groupDeltas = (deltas: { rowId: string; columnId: string; before: unknown; after: unknown }[], side: 'before' | 'after') => {
+    const by = new Map<string, Record<string, unknown>>();
+    for (const d of deltas) by.set(d.rowId, { ...by.get(d.rowId), [d.columnId]: d[side] });
+    return [...by].map(([rowId, cells]) => ({ rowId, cells }));
+  };
+  const posOf = (s: Selection | null) => {
+    if (!s) return null;
+    const r = visibleIndex.get(s.rowId);
+    const c = vcolIndex.get(s.colId);
+    return r === undefined || c === undefined ? null : { r, c };
+  };
+  const currentRange = (): CellRange | null => {
+    const a = posOf(selected);
+    return a ? rangeOf(a, posOf(extent) ?? a) : null;
+  };
+  const currentTarget = (): SelectionTarget | null => {
+    if (selectedRows.size) {
+      const idx: number[] = [];
+      visibleRows.forEach((r, i) => selectedRows.has(r.id) && idx.push(i));
+      return idx.length ? rowsTarget(idx, vcols.length) : null;
+    }
+    const r = currentRange();
+    return r ? rangeTarget(r) : null;
+  };
+
   const commitCell = (rowId: string, colId: string, value: unknown) =>
     guard(async () => {
+      const before = rows.find((r) => r.id === rowId)?.cells[colId] ?? null;
       const r = await api.updateRow(sheetId, rowId, { [colId]: value });
       setRows(r.rows);
+      record({ kind: 'cells', label: 'Edit cell', deltas: [{ rowId, columnId: colId, before, after: value as CellRaw }], created: [] });
       if (columns.find((c) => c.id === colId)?.type === 'contact') api.contacts(sheetId).then(setContacts, () => undefined);
     });
 
+  // Paste, fill and clear all go through one atomic bulk request, recorded as a single undo step.
+  const applyPlan = async (plan: EditPlan, label: string) => {
+    const skipped = describeSkips(plan.skipped);
+    if (!plan.deltas.length && !plan.newRows.length) {
+      flash(skipped || 'Nothing to change.');
+      return;
+    }
+    const r = await guard(() =>
+      api.bulkCells(sheetId, {
+        updates: groupDeltas(plan.deltas, 'after'),
+        newRows: plan.newRows.length ? plan.newRows.map((n) => ({ cells: n.cells, position: 'bottom' })) : undefined,
+      }),
+    );
+    if (!r) return;
+    setRows(r.rows);
+    record({ kind: 'cells', label, deltas: plan.deltas, created: snapshotRows(r.rows, r.createdRowIds) });
+    if (skipped) flash(skipped);
+  };
+
+  const copySelection = (cut: boolean): string | null => {
+    const t = currentTarget();
+    if (!t) return null;
+    const text = serializeTsv(copyGrid(visibleRows, vcols, t));
+    if (cut) applyPlan(planClear(visibleRows, vcols, t, perm.share), 'Cut');
+    return text;
+  };
+  const clearSelection = () => {
+    const t = currentTarget();
+    if (t) applyPlan(planClear(visibleRows, vcols, t, perm.share), 'Clear');
+  };
+  const pasteText = (text: string) => {
+    const t = currentTarget();
+    const grid = parseTsv(text);
+    if (t && grid.length) applyPlan(planPaste({ rows: visibleRows, columns: vcols, target: t, grid, canAddRows: perm.editRows, canEditLocked: perm.share }), 'Paste');
+  };
+  const fillKey = (dir: 'down' | 'right') => {
+    const r = currentRange();
+    if (r) applyPlan(planFillKey(visibleRows, vcols, r, dir, perm.share), dir === 'down' ? 'Fill down' : 'Fill right');
+  };
+  const fillDrag = (source: CellRange, target: CellRange, dir: FillDir) => applyPlan(planFill(visibleRows, vcols, source, target, dir, perm.share), 'Fill');
+
+  const sendFormat = async (cells: { rowId: string; columnId: string }[], style: StylePatch) => {
+    const { changes } = await api.setFormats(sheetId, { cells }, style as FormatPatch);
+    setData((d) => (d ? { ...d, cellFormats: applyFormatChanges(d.cellFormats, changes) } : d));
+  };
+  const recreate = async (snaps: RowSnapshot[], updates: ReturnType<typeof groupDeltas>) => {
+    const planned = planRestore(snaps, new Set(rows.map((r) => r.id)));
+    const r = await api.bulkCells(sheetId, { updates, newRows: planned.map((p) => ({ cells: p.cells, position: p.position, anchorRowId: p.anchorRowId, anchorIndex: p.anchorIndex })) });
+    history.current.mapAll((e) => remapRowIds(e, new Map(snaps.map((s, i) => [s.id, r.createdRowIds[i]]))));
+    return r.rows;
+  };
+  // Each returns the sheet's rows afterwards, or null when only formats changed.
+  const revert = async (e: HistoryEntry): Promise<Row[] | null> => {
+    switch (e.kind) {
+      case 'cells': {
+        let latest: Row[] | null = null;
+        if (e.created.length) latest = (await api.deleteRows(sheetId, e.created.map((s) => s.id))).rows;
+        if (e.deltas.length) latest = (await api.bulkCells(sheetId, { updates: groupDeltas(e.deltas, 'before') })).rows;
+        return latest;
+      }
+      case 'rows-deleted':
+        return recreate(e.rows, []);
+      case 'tree': {
+        let latest: Row[] | null = null;
+        for (const s of e.restore) latest = (await api.moveRow(sheetId, s.rowId, s.parentId, s.index)).rows;
+        return latest;
+      }
+      case 'format':
+        for (const g of e.groups) await sendFormat(g.cells, g.before);
+        return null;
+    }
+  };
+  const reapply = async (e: HistoryEntry): Promise<Row[] | null> => {
+    switch (e.kind) {
+      case 'cells':
+        if (e.created.length) return recreate(e.created, groupDeltas(e.deltas, 'after'));
+        return e.deltas.length ? (await api.bulkCells(sheetId, { updates: groupDeltas(e.deltas, 'after') })).rows : null;
+      case 'rows-deleted':
+        return (await api.deleteRows(sheetId, e.rows.map((s) => s.id))).rows;
+      case 'tree':
+        return (await api.rowOp(sheetId, e.rowId, e.op)).rows;
+      case 'format':
+        for (const g of e.groups) await sendFormat(g.cells, g.after);
+        return null;
+    }
+  };
+  const stepHistory = async (dir: 'undo' | 'redo') => {
+    const h = history.current;
+    const entry = dir === 'undo' ? h.peekUndo() : h.peekRedo();
+    if (!entry || historyBusy.current) return;
+    historyBusy.current = true;
+    try {
+      const next = dir === 'undo' ? await revert(entry) : await reapply(entry);
+      if (next) setRows(next);
+      if (dir === 'undo') h.settleUndo();
+      else h.settleRedo();
+    } catch (err) {
+      if (dir === 'undo') h.dropUndo();
+      else h.dropRedo();
+      flash(`Couldn’t ${dir} “${entry.label}”: ${(err as Error).message} It was removed from the history.`);
+      load();
+    } finally {
+      historyBusy.current = false;
+      touchHistory();
+      refocus();
+    }
+  };
+
   const applyFormat = (patch: FormatPatch, scope: FormatScope) => {
-    if (!selected) return;
-    const target =
-      scope === 'row' ? { rowIds: [selected.rowId] } : scope === 'column' ? { columnIds: [selected.colId] } : { cells: [{ rowId: selected.rowId, columnId: selected.colId }] };
+    const t = currentTarget();
+    if (!t) return;
+    const tr = t.rows.map((i) => visibleRows[i]);
+    const tc = vcols.slice(t.c1, t.c2 + 1);
+    const target = scope === 'row' ? { rowIds: tr.map((r) => r.id) } : scope === 'column' ? { columnIds: tc.map((c) => c.id) } : undefined;
+    const cells =
+      scope === 'row'
+        ? tr.flatMap((r) => columns.map((c) => ({ rowId: r.id, columnId: c.id })))
+        : scope === 'column'
+          ? rows.flatMap((r) => tc.map((c) => ({ rowId: r.id, columnId: c.id })))
+          : tr.flatMap((r) => tc.map((c) => ({ rowId: r.id, columnId: c.id })));
     return guard(async () => {
-      const { changes } = await api.setFormats(sheetId, target, patch);
+      const { changes } = await api.setFormats(sheetId, target ?? { cells }, patch);
       setData((d) => (d ? { ...d, cellFormats: applyFormatChanges(d.cellFormats, changes) } : d));
+      const groups = formatGroups(cells, (r, c) => data.cellFormats[r]?.[c] as Record<string, unknown> | undefined, patch as StylePatch);
+      if (groups.length) record({ kind: 'format', label: 'Format', groups });
       refocus();
     });
   };
@@ -275,20 +482,26 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
   const rowCommand = (cmd: RowCommand, rowId: string) =>
     guard(async () => {
       if (cmd === 'delete') {
+        const ids = selectedRows.has(rowId) && selectedRows.size > 1 ? [...selectedRows] : [rowId];
+        const all = withDescendants(rows, ids);
         const row = rows.find((r) => r.id === rowId);
-        const kids = hasChildren.has(rowId) ? ' and all of its child rows' : '';
-        if (!confirm(`Delete row "${row?.values[primaryId] ?? ''}"${kids}?`)) return;
-        setRows((await api.deleteRow(sheetId, rowId)).rows);
-        setSelected(null);
-        if (panelRowId === rowId) setPanel(null);
+        const kids = all.length > ids.length ? ' and their child rows' : '';
+        const what = ids.length > 1 ? `${ids.length} rows` : `row "${row?.values[primaryId] ?? ''}"`;
+        if (!confirm(`Delete ${what}${kids}?`)) return;
+        const snaps = snapshotRows(rows, all);
+        setRows((ids.length > 1 ? await api.deleteRows(sheetId, ids) : await api.deleteRow(sheetId, rowId)).rows);
+        record({ kind: 'rows-deleted', label: ids.length > 1 ? 'Delete rows' : 'Delete row', rows: snaps });
+        pickCell(null);
+        if (panelRowId && all.includes(panelRowId)) setPanel(null);
         return;
       }
       if (cmd.startsWith('insert-')) {
         const position = cmd.slice(7);
         const r = await api.addRow(sheetId, position, rowId);
         setRows(r.rows);
+        record({ kind: 'cells', label: 'Insert row', deltas: [], created: snapshotRows(r.rows, [r.rowId]) });
         if (position === 'child') setCollapsed((c) => new Set([...c].filter((x) => x !== rowId)));
-        setSelected({ rowId: r.rowId, colId: primaryId });
+        pickCell({ rowId: r.rowId, colId: primaryId });
         refocus();
         return;
       }
@@ -296,7 +509,10 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
         flash('Clear the sort to move or indent rows — the view is sorted, so row positions are not the sheet’s real order.');
         return;
       }
-      setRows((await api.rowOp(sheetId, rowId, cmd as 'indent' | 'outdent' | 'move-up' | 'move-down')).rows);
+      const op = cmd as 'indent' | 'outdent' | 'move-up' | 'move-down';
+      const restore = planTreeRestore(rows, rowId, op);
+      setRows((await api.rowOp(sheetId, rowId, op)).rows);
+      record({ kind: 'tree', label: op === 'indent' ? 'Indent' : op === 'outdent' ? 'Outdent' : 'Move row', op, rowId, restore });
       refocus();
     });
 
@@ -304,7 +520,8 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
     guard(async () => {
       const r = selected ? await api.addRow(sheetId, 'below', selected.rowId) : await api.addRow(sheetId, 'bottom', null);
       setRows(r.rows);
-      setSelected({ rowId: r.rowId, colId: primaryId });
+      record({ kind: 'cells', label: 'Add row', deltas: [], created: snapshotRows(r.rows, [r.rowId]) });
+      pickCell({ rowId: r.rowId, colId: primaryId });
       refocus();
     });
 
@@ -323,10 +540,26 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
     if (perm.editCells) guard(() => api.updateSheet(sheetId, { settings: patch }));
   };
 
+  const updateView = (patch: { frozenColumns?: number; hiddenColumns?: string[] }) => {
+    if (perm.editCells) saveSettings(patch);
+    else
+      setLocalView((v) => {
+        const n = { ...v, ...patch };
+        localStorage.setItem(colViewKey, JSON.stringify(n));
+        return n;
+      });
+  };
+  const hiddenSet = new Set(effView.hiddenColumns ?? []);
+  const toggleHidden = (id: string, hide: boolean) => updateView({ hiddenColumns: hide ? [...hiddenSet, id] : [...hiddenSet].filter((x) => x !== id) });
+  const freezeUpTo = (colId: string) => {
+    const n = columns.findIndex((c) => c.id === colId) + 1;
+    updateView({ frozenColumns: (effView.frozenColumns ?? 0) === n ? 0 : Math.min(n, MAX_FROZEN_COLUMNS) });
+  };
+
   const openRow = (rowId: string) => {
     setPanelRowId(rowId);
     setPanel('row');
-    if (selected?.rowId !== rowId) setSelected({ rowId, colId: selected?.colId ?? primaryId });
+    if (selected?.rowId !== rowId) pickCell({ rowId, colId: selected?.colId ?? primaryId });
   };
 
   const panelRow = rows.find((r) => r.id === (panel === 'row' ? panelRowId ?? selected?.rowId : null)) ?? null;
@@ -417,6 +650,15 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
           ⇅ Sort
         </button>
         {view === 'grid' && (
+          <HiddenColumnsMenu
+            columns={columns}
+            hidden={hiddenSet}
+            scopeLabel={perm.editCells ? 'saved for everyone' : 'only for you'}
+            onToggle={toggleHidden}
+            onShowAll={() => updateView({ hiddenColumns: [] })}
+          />
+        )}
+        {view === 'grid' && (
           <button
             className={find.open ? 'on' : ''}
             aria-pressed={find.open}
@@ -469,6 +711,13 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
 
       {view === 'grid' && (
         <div className="toolbar">
+          <button onClick={() => stepHistory('undo')} disabled={!history.current.canUndo} title={history.current.canUndo ? `Undo ${history.current.peekUndo()?.label} (Ctrl+Z)` : 'Nothing to undo'} aria-label="Undo">
+            ↶ Undo
+          </button>
+          <button onClick={() => stepHistory('redo')} disabled={!history.current.canRedo} title={history.current.canRedo ? `Redo ${history.current.peekRedo()?.label} (Ctrl+Shift+Z)` : 'Nothing to redo'} aria-label="Redo">
+            ↷ Redo
+          </button>
+          <span className="divider" />
           <button onClick={addRow} disabled={!perm.editRows} title="Add row below the selection (or at the bottom)">
             + Row
           </button>
@@ -492,7 +741,7 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
             ↓
           </button>
           <button className="danger" onClick={() => selRowId && rowCommand('delete', selRowId)} disabled={!perm.editRows || !selRowId}>
-            Delete row
+            {selectedRows.size > 1 ? `Delete ${selectedRows.size} rows` : 'Delete row'}
           </button>
           <span className="divider" />
           <button onClick={() => setCollapsed(new Set())}>Expand all</button>
@@ -537,7 +786,7 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
         <div className="view-area">
           {view === 'grid' && (
             <Grid
-              columns={columns}
+              columns={vcols}
               rows={visibleRows}
               rowNumbers={rowNumbers}
               hasChildren={hasVisibleChildren}
@@ -545,13 +794,25 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
               onToggle={(id) => setCollapsed((c) => (c.has(id) ? new Set([...c].filter((x) => x !== id)) : new Set([...c, id])))}
               selected={selected}
               onSelect={setSelected}
+              extent={extent}
+              onExtent={setExtent}
+              selectedRows={selectedRows}
+              onSelectRows={setSelectedRows}
+              frozenIds={colView.frozenIds}
+              onCopy={copySelection}
+              onPaste={pasteText}
+              onClear={clearSelection}
+              onFillKey={fillKey}
+              onFillDrag={fillDrag}
+              onUndo={() => stepHistory('undo')}
+              onRedo={() => stepHistory('redo')}
               canEdit={perm.editCells}
               canEditColumns={perm.editColumns}
               contacts={contacts}
               onCommit={commitCell}
               onRowCommand={rowCommand}
               onOpenRow={openRow}
-              onColumnMenu={(colId) => setColumnDialog({ column: columns.find((c) => c.id === colId) ?? null })}
+              onColumnMenu={(colId, anchor) => setColMenu({ colId, anchor })}
               onResizeColumn={(colId, width) => {
                 setData((d) => (d ? { ...d, columns: d.columns.map((c) => (c.id === colId ? { ...c, width } : c)) } : d));
                 if (perm.editCells) guard(() => api.updateColumn(sheetId, colId, { width }));
@@ -626,6 +887,19 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
         )}
       </div>
 
+      {colMenu && columns.find((c) => c.id === colMenu.colId) && (
+        <ColumnHeaderMenu
+          column={columns.find((c) => c.id === colMenu.colId)!}
+          anchor={colMenu.anchor}
+          frozen={colView.frozenIds.has(colMenu.colId)}
+          isFreezeEdge={(effView.frozenColumns ?? 0) === columns.findIndex((c) => c.id === colMenu.colId) + 1}
+          canHide={!columns.find((c) => c.id === colMenu.colId)!.isPrimary}
+          onEdit={() => setColumnDialog({ column: columns.find((c) => c.id === colMenu.colId) ?? null })}
+          onFreeze={() => freezeUpTo(colMenu.colId)}
+          onHide={() => toggleHidden(colMenu.colId, true)}
+          onClose={() => setColMenu(null)}
+        />
+      )}
       {toast && (
         <div className="toast" role="alert" onClick={() => setToast(null)}>
           {toast}

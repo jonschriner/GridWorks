@@ -13,3 +13,4 @@ export * from './clipboard.js';
 export * from './fill.js';
 export * from './history.js';
 export * from './columnView.js';
+export * from './gridPlans.js';

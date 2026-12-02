@@ -197,6 +197,8 @@ POST   /api/sheets/:id/columns                   PATCH|DELETE …/columns/:colId
 POST   /api/sheets/:id/columns/reorder {columnIds}
 POST   /api/sheets/:id/rows {position: above|below|child|top|bottom, anchorRowId, cells}
 PATCH  /api/sheets/:id/rows/:rowId {cells}       DELETE …/rows/:rowId (deletes subtree)
+POST   /api/sheets/:id/cells/bulk {updates:[{rowId,cells}], newRows?}   atomic multi-cell edit/paste/fill (editor+, audited, honours locked rows)
+POST   /api/sheets/:id/rows/delete {rowIds}      atomic multi-row delete
 POST   /api/sheets/:id/rows/:rowId/(indent|outdent|move-up|move-down)
 POST   /api/sheets/:id/rows/:rowId/move {parentId, index}
 POST   /api/sheets/:id/sort {keys}               permanent sort (editor+), siblings only, max 3 keys
@@ -230,6 +232,24 @@ Errors are JSON `{ "error": "...", "code": "..." }` with 400/401/403/404/409/410
   - Expand/collapse parents, collapse all and expand all.
   - Column dialog: add, rename, change type, dropdown options, formula, move left/right, make primary, delete. Columns can be resized.
   - Formula bar.
+- **Range selection, clipboard, fill, undo, freeze/hide:**
+  - Click-drag or Shift+click/arrows select a cell range; click row numbers (Ctrl/Shift for several rows) select rows; Ctrl+A selects all.
+  - Copy/cut/paste use the system clipboard as TSV (Excel and Smartsheet compatible). Paste is anchored at the active cell, parsed per column type, skips read-only/formula/system columns, and extends the sheet with new rows when the block runs past the end (editors only). Each paste, cut, clear and fill is one atomic `cells/bulk` call.
+  - Ctrl+D / Ctrl+R fill down/right; drag the fill handle on the selection corner.
+  - Undo/redo (toolbar and keys) covers cell edits, paste, fill, clear, row insert/delete, indent/outdent and formats. Undo sends compensating API calls; if the server rejects one, the entry is dropped, a message is shown and the sheet reloads.
+  - Column menu: *Freeze up to this column*, *Hide column*; a *Hidden columns* toolbar menu. Editors persist these in sheet settings; others keep them locally.
+  - Pure logic: `packages/shared/src/{range,clipboard,fill,history,columnView,gridPlans}.ts`.
+
+  | Shortcut | Action |
+  | --- | --- |
+  | Arrows / Shift+Arrows | Move / extend range |
+  | Ctrl+A | Select all |
+  | Ctrl+C / X / V | Copy / cut / paste |
+  | Delete, Backspace | Clear range |
+  | Ctrl+D / Ctrl+R | Fill down / right |
+  | Ctrl+Z / Ctrl+Shift+Z or Ctrl+Y | Undo / redo |
+  | Ctrl/Shift+click row number | Multi-select rows |
+  | Esc | Clear range / row selection |
 - **Filter, sort and find:** the Filter menu builds multi-condition filters (AND/OR; text, number, date, checkbox and contact conditions) with "Show parent rows of matches", and shows an active-filter pill with a row count and one-click clear. Filters can be saved per sheet as personal or shared (editors and above). Sort works on up to three levels via the Sort dialog or by clicking a column header; it sorts siblings within their parent and is a view-only change unless an editor chooses "Apply sort permanently". Ctrl+F opens in-grid find with next/previous, match count and case option. Gantt and Card views use the filtered rows. Pure logic lives in `packages/shared/src/{filter,sort,find}.ts`.
 - **Gantt:** pick the start and end columns (saved per sheet) and zoom to days, weeks or months. It's a plain SVG: parents are summary bars, zero-length tasks are milestones, % complete fills the bar, and there's a today line. It respects the grid's collapsed rows.
 - **Card:** lanes grouped by a dropdown column. Drag a card to another lane to change its value; editors only.
