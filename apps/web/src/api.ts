@@ -152,11 +152,11 @@ export const api = {
     request<SavedFilter>('PATCH', `${s(id)}/filters/${filterId}`, patch),
   deleteFilter: (id: string, filterId: string) => request('DELETE', `${s(id)}/filters/${filterId}`),
 
-  addCfRule: (id: string, rule: CfRuleDefinition) => request<{ rule: CfRule; rules: CfRule[] }>('POST', `/cf-rules`, rule),
-  updateCfRule: (id: string, ruleId: string, patch: Partial<CfRuleDefinition>) => request<{ rule: CfRule; rules: CfRule[] }>('PATCH', `/cf-rules/`, patch),
-  deleteCfRule: (id: string, ruleId: string) => request<{ rules: CfRule[] }>('DELETE', `/cf-rules/`),
-  reorderCfRules: (id: string, ruleIds: string[]) => request<{ rules: CfRule[] }>('POST', `/cf-rules/reorder`, { ruleIds }),
-  setFormats: (id: string, target: FormatTarget, style: FormatPatch) => request<{ changes: CellFormatChange[] }>('POST', `/formats`, { ...target, style }),
+  addCfRule: (id: string, rule: CfRuleDefinition) => request<{ rule: CfRule; rules: CfRule[] }>('POST', `${s(id)}/cf-rules`, rule),
+  updateCfRule: (id: string, ruleId: string, patch: Partial<CfRuleDefinition>) => request<{ rule: CfRule; rules: CfRule[] }>('PATCH', `${s(id)}/cf-rules/${ruleId}`, patch),
+  deleteCfRule: (id: string, ruleId: string) => request<{ rules: CfRule[] }>('DELETE', `${s(id)}/cf-rules/${ruleId}`),
+  reorderCfRules: (id: string, ruleIds: string[]) => request<{ rules: CfRule[] }>('POST', `${s(id)}/cf-rules/reorder`, { ruleIds }),
+  setFormats: (id: string, target: FormatTarget, style: FormatPatch) => request<{ changes: CellFormatChange[] }>('POST', `${s(id)}/formats`, { ...target, style }),
 
   history: (id: string, rowId: string, columnId?: string) =>
     request<AuditEntry[]>('GET', `${s(id)}/history?rowId=${rowId}${columnId ? `&columnId=${columnId}` : ''}`),

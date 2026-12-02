@@ -8,3 +8,8 @@ export * from './find.js';
 export * from './forms.js';
 export * from './automation.js';
 export * from './formatting/index.js';
+export * from './range.js';
+export * from './clipboard.js';
+export * from './fill.js';
+export * from './history.js';
+export * from './columnView.js';

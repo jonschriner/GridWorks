@@ -70,7 +70,13 @@ export interface Row {
 export interface SheetSettings {
   gantt?: { startColumnId?: string; endColumnId?: string };
   card?: { groupColumnId?: string };
+  /** Number of leading columns that stay in place while scrolling horizontally. */
+  frozenColumns?: number;
+  /** Columns hidden in the grid (data is untouched). */
+  hiddenColumns?: string[];
 }
+
+export const MAX_FROZEN_COLUMNS = 20;
 
 export interface Sheet {
   id: string;

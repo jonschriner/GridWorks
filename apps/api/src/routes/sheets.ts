@@ -13,6 +13,9 @@ import {
   renameColumnInFormula,
   validateFormula,
   descendantIds,
+  orderTree,
+  validateColumnViewSettings,
+  applyPlacements as applyPlan,
   atLeast,
   type CellRaw,
   type Column,
@@ -30,7 +33,7 @@ import { json, toJson, type Queryable } from '../db/index.js';
 import { badRequest, conflict, notFound } from '../errors.js';
 import { requireSheet } from '../services/access.js';
 import { listAudit, writeAudit } from '../services/audit.js';
-import { lockedError, updateCells } from '../services/cells.js';
+import { bulkUpdateCells, lockedError, updateCells, type BulkRowUpdate } from '../services/cells.js';
 import { pruneRulesForColumn } from '../services/formatting.js';
 import { loadColumns, loadRawRows, loadRows, loadSheetPayload, loadSummaryFields, normalizeCell } from '../services/sheetData.js';
 import { body, currentUser, nowIso, params, query, requireString } from './util.js';
@@ -40,6 +43,36 @@ type RowParams = SheetParams & { rowId: string };
 type ColParams = SheetParams & { columnId: string };
 
 const touch = (q: Queryable, sheetId: string) => q.query('UPDATE sheets SET updated_at = $2 WHERE id = $1', [sheetId, nowIso()]);
+
+const MAX_BULK_ROWS = 5000;
+const MAX_BULK_CELLS = 50_000;
+
+/** Delete rows plus their descendants inside a transaction; returns attachment storage keys to remove afterwards. */
+async function deleteRowsTx(q: Queryable, sheetId: string, rowIds: string[], user: AuthUser, canEditLocked: boolean): Promise<string[]> {
+  const raw = await loadRawRows(q, sheetId);
+  const tree = raw.map((r) => ({ id: r.id, parentId: r.parentId, sortOrder: r.sortOrder }));
+  const known = new Set(tree.map((r) => r.id));
+  const doomed = new Set<string>();
+  for (const id of rowIds) {
+    if (!known.has(id)) throw notFound('Row not found');
+    doomed.add(id);
+    for (const d of descendantIds(tree, id)) doomed.add(d);
+  }
+  const rows = raw.filter((r) => doomed.has(r.id));
+  if (rows.some((r) => r.locked) && !canEditLocked) throw lockedError();
+  const depth = new Map(orderTree(tree).map((r) => [r.id, r.depth]));
+  const ids = rows.map((r) => r.id).sort((a, b) => (depth.get(b) ?? 0) - (depth.get(a) ?? 0));
+  const files: string[] = [];
+  for (const id of ids) {
+    const att = await q.query<{ storage_key: string }>('SELECT storage_key FROM attachments WHERE sheet_id = $1 AND row_id = $2', [sheetId, id]);
+    files.push(...att.map((f) => f.storage_key));
+    // Deepest first so self-referencing FKs never block.
+    await q.query('DELETE FROM sheet_rows WHERE id = $1 AND sheet_id = $2', [id, sheetId]);
+  }
+  await writeAudit(q, rows.map((r) => ({ sheetId, rowId: r.id, action: 'row.delete', oldValue: r.cells, userEmail: user.email })));
+  await touch(q, sheetId);
+  return files;
+}
 
 function validateOptions(type: ColumnType, options: unknown): ColumnOptions {
   const o = (options && typeof options === 'object' ? options : {}) as ColumnOptions;
@@ -98,7 +131,10 @@ export function sheetRoutes(app: FastifyInstance, ctx: AppContext) {
     }
     if (b.settings !== undefined) {
       const { sheet } = await requireSheet(db, user, sheetId, 'editCells');
-      const merged: SheetSettings = { ...sheet.settings, ...(b.settings as SheetSettings) };
+      const incoming = b.settings as SheetSettings;
+      const invalid = validateColumnViewSettings(incoming);
+      if (invalid) throw badRequest(invalid);
+      const merged: SheetSettings = { ...sheet.settings, ...incoming };
       await db.query('UPDATE sheets SET settings = $2::jsonb WHERE id = $1', [sheetId, toJson(merged)]);
     }
     const { sheet } = await requireSheet(db, user, sheetId, 'view');
@@ -353,22 +389,100 @@ export function sheetRoutes(app: FastifyInstance, ctx: AppContext) {
     const user = currentUser(req);
     const { sheetId, rowId } = params<RowParams>(req);
     const { role } = await requireSheet(db, user, sheetId, 'editRows');
-    const keys = await db.tx(async (q) => {
-      const tree = await treeRows(q, sheetId);
-      if (!tree.some((r) => r.id === rowId)) throw notFound('Row not found');
-      const ids = [rowId, ...descendantIds(tree, rowId)];
-      const raw = (await loadRawRows(q, sheetId)).filter((r) => ids.includes(r.id));
-      if (raw.some((r) => r.locked) && !atLeast(role, 'admin')) throw lockedError();
-      const placeholders = ids.map((_, i) => `$${i + 2}`).join(', ');
-      const files = await q.query<{ storage_key: string }>(`SELECT storage_key FROM attachments WHERE sheet_id = $1 AND row_id IN (${placeholders})`, [sheetId, ...ids]);
-      // Delete deepest first so self-referencing FKs never block.
-      for (const id of [...ids].reverse()) await q.query('DELETE FROM sheet_rows WHERE id = $1 AND sheet_id = $2', [id, sheetId]);
-      await writeAudit(q, raw.map((r) => ({ sheetId, rowId: r.id, action: 'row.delete', oldValue: r.cells, userEmail: user.email })));
-      await touch(q, sheetId);
-      return files.map((f) => f.storage_key);
-    });
+    const keys = await db.tx((q) => deleteRowsTx(q, sheetId, [rowId], user, atLeast(role, 'admin')));
     for (const k of keys) await ctx.storage.delete(k).catch(() => undefined);
     return { rows: await loadRows(db, sheetId) };
+  });
+
+  /** Delete several rows (and their descendants) atomically. */
+  app.post('/api/sheets/:sheetId/rows/delete', async (req) => {
+    const user = currentUser(req);
+    const { sheetId } = params<SheetParams>(req);
+    const { role } = await requireSheet(db, user, sheetId, 'editRows');
+    const ids = body<{ rowIds: unknown }>(req).rowIds;
+    if (!Array.isArray(ids) || !ids.length || !ids.every((x): x is string => typeof x === 'string')) throw badRequest('rowIds must be a non-empty list of row ids.');
+    if (ids.length > MAX_BULK_ROWS) throw badRequest(`At most ${MAX_BULK_ROWS} rows can be deleted at once.`);
+    const keys = await db.tx((q) => deleteRowsTx(q, sheetId, [...new Set(ids)], user, atLeast(role, 'admin')));
+    for (const k of keys) await ctx.storage.delete(k).catch(() => undefined);
+    return { rows: await loadRows(db, sheetId) };
+  });
+
+  /**
+   * Bulk grid edit used by paste, fill, clear and undo: many cell updates plus optional new rows in one
+   * atomic, audited transaction. Locked rows are refused unless the caller is an admin.
+   */
+  app.post('/api/sheets/:sheetId/cells/bulk', async (req) => {
+    const user = currentUser(req);
+    const { sheetId } = params<SheetParams>(req);
+    const { role } = await requireSheet(db, user, sheetId, 'editCells');
+    const b = body<{ updates?: unknown; newRows?: unknown }>(req);
+    const updates = b.updates === undefined ? [] : b.updates;
+    const newRows = b.newRows === undefined ? [] : b.newRows;
+    if (!Array.isArray(updates) || !Array.isArray(newRows)) throw badRequest('updates and newRows must be lists.');
+    if (updates.length > MAX_BULK_ROWS || newRows.length > MAX_BULK_ROWS) throw badRequest(`At most ${MAX_BULK_ROWS} rows can be changed at once.`);
+    let cellCount = 0;
+    for (const u of updates as { rowId?: unknown; cells?: unknown }[]) {
+      if (!u || typeof u.rowId !== 'string' || !u.cells || typeof u.cells !== 'object' || Array.isArray(u.cells)) throw badRequest('Each update needs a rowId and a cells object.');
+      cellCount += Object.keys(u.cells).length;
+    }
+    if (cellCount > MAX_BULK_CELLS) throw badRequest(`At most ${MAX_BULK_CELLS} cells can be changed at once.`);
+    if (newRows.length) await requireSheet(db, user, sheetId, 'editRows');
+    const planned = (newRows as { cells?: unknown; position?: string; anchorRowId?: unknown; anchorIndex?: unknown }[]).map((n, i) => {
+      if (!n || typeof n !== 'object') throw badRequest('Each new row must be an object.');
+      const position = (n.position ?? 'bottom') as InsertPosition;
+      if (!['above', 'below', 'child', 'top', 'bottom'].includes(position)) throw badRequest('Invalid position');
+      if (n.cells !== undefined && (typeof n.cells !== 'object' || n.cells === null || Array.isArray(n.cells))) throw badRequest('cells must be an object.');
+      const anchorIndex = n.anchorIndex === undefined ? undefined : Number(n.anchorIndex);
+      if (anchorIndex !== undefined && (!Number.isInteger(anchorIndex) || anchorIndex < 0 || anchorIndex >= i)) throw badRequest('anchorIndex must refer to an earlier new row.');
+      if (n.anchorRowId !== undefined && typeof n.anchorRowId !== 'string') throw badRequest('anchorRowId must be a row id.');
+      if (['above', 'below', 'child'].includes(position) && n.anchorRowId === undefined && anchorIndex === undefined) throw badRequest('An anchor is required for that position.');
+      return { id: randomUUID(), cells: (n.cells ?? {}) as Record<string, unknown>, position, anchorRowId: n.anchorRowId as string | undefined, anchorIndex };
+    });
+    const canEditLocked = atLeast(role, 'admin');
+    const result = await db.tx(async (q) => {
+      const cols = await loadColumns(q, sheetId);
+      const items: BulkRowUpdate[] = (updates as { rowId: string; cells: Record<string, unknown> }[]).map((u) => ({ rowId: u.rowId, updates: u.cells }));
+      const changed = await bulkUpdateCells(q, { sheetId, items, userEmail: user.email, via: 'app', canEditLocked, columns: cols });
+      const names = cols.map((c) => c.name);
+      let tree = planned.length ? await treeRows(q, sheetId) : [];
+      const added: { rowId: string; cells: Record<string, CellRaw> }[] = [];
+      for (const n of planned) {
+        const cells: Record<string, CellRaw> = {};
+        for (const [colId, v] of Object.entries(n.cells)) {
+          const col = cols.find((c) => c.id === colId);
+          if (!col) throw badRequest(`Unknown column ${colId}`);
+          const norm = normalizeCell(col, v, names);
+          if (norm !== null) cells[colId] = norm;
+        }
+        const anchorId = n.anchorIndex !== undefined ? planned[n.anchorIndex].id : n.anchorRowId ?? null;
+        if (anchorId && !tree.some((r) => r.id === anchorId)) throw notFound('Anchor row not found');
+        const placements = planInsert(tree, n.position, anchorId, n.id);
+        const mine = placements.find((p) => p.id === n.id)!;
+        const now = nowIso();
+        await q.query(
+          'INSERT INTO sheet_rows (id, sheet_id, parent_id, sort_order, cells, created_by, created_at, updated_by, updated_at) VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $6, $7)',
+          [n.id, sheetId, mine.parentId, mine.sortOrder, toJson(cells), user.email, now],
+        );
+        await applyPlacements(q, sheetId, user, placements, n.id);
+        tree = applyPlan([...tree, { id: n.id, parentId: mine.parentId, sortOrder: mine.sortOrder }], placements);
+        await writeAudit(q, [
+          { sheetId, rowId: n.id, action: 'row.create', userEmail: user.email },
+          ...Object.entries(cells).map(([columnId, v]) => ({ sheetId, rowId: n.id, columnId, action: 'cell.update', oldValue: null, newValue: v, userEmail: user.email })),
+        ]);
+        added.push({ rowId: n.id, cells });
+      }
+      if (added.length) await touch(q, sheetId);
+      return { changed, added };
+    });
+    for (const c of result.changed) await ctx.automations.dispatch({ sheetId, rowId: c.rowId, kind: 'changed', changes: c.changes, actor: user.email });
+    for (const a of result.added) {
+      await ctx.automations.dispatch({ sheetId, rowId: a.rowId, kind: 'added', changes: Object.entries(a.cells).map(([columnId, to]) => ({ columnId, from: null, to })), actor: user.email });
+    }
+    return {
+      rows: await loadRows(db, sheetId),
+      createdRowIds: result.added.map((a) => a.rowId),
+      changedCells: result.changed.reduce((n, c) => n + c.changes.length, 0),
+    };
   });
 
   const treeOp = (path: string, plan: (tree: TreeRow[], rowId: string, b: Record<string, unknown>) => RowPlacement[]) => {
