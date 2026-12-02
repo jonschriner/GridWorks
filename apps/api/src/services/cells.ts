@@ -5,6 +5,7 @@ import { writeAudit, type AuditInput } from './audit.js';
 import { loadColumns, loadRawRows, normalizeCell } from './sheetData.js';
 import { updateRowCells } from './rowBatch.js';
 import { assertNoCrossSheetCycle } from './xrefs.js';
+import { applySchedule } from './schedule.js';
 
 export const nowIso = () => new Date().toISOString();
 
@@ -62,6 +63,7 @@ export async function updateCells(db: Db, opts: UpdateCellsOptions): Promise<Cel
         changes.map((c) => ({ sheetId: opts.sheetId, rowId: opts.rowId, columnId: c.columnId, action: 'cell.update', oldValue: c.from, newValue: c.to, userEmail: opts.userEmail, via: opts.via })),
       );
       await touchSheet(q, opts.sheetId);
+      await applySchedule(q, { sheetId: opts.sheetId, userEmail: opts.userEmail, via: opts.via, canEditLocked: opts.canEditLocked, edits: new Map([[opts.rowId, changes.map((c) => c.columnId)]]) }); 
       const formulaCols = changes.filter((c) => typeof c.to === 'string' && c.to.startsWith('=') && c.to.includes('{')).map((c) => ({ columnId: c.columnId, rowId: opts.rowId }));
       await assertNoCrossSheetCycle(q, opts.sheetId, formulaCols);
     }

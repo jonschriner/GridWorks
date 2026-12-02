@@ -25,6 +25,7 @@ import { type Queryable } from '../db/index.js';
 import { badRequest, notFound } from '../errors.js';
 import { writeAudit } from './audit.js';
 import { insertRows, updateRowCells, type NewRow } from './rowBatch.js';
+import { applySchedule } from './schedule.js';
 import { loadColumns, loadRawRows } from './sheetData.js';
 import type { ParsedFile, ParsedSheet } from './tabularFile.js';
 import { createSheetRecord, type ColumnSeed } from '../routes/workspaces.js';
@@ -466,5 +467,8 @@ export async function importIntoSheet(
     { sheetId: target.sheetId, action: 'sheet.import', newValue: { mode: spec.mode, created: newRows.length, updated: changedRows.length }, userEmail: target.userEmail, via: 'api' as const },
   ]);
   if (newRows.length || changedRows.length) await q.query('UPDATE sheets SET updated_at = $2 WHERE id = $1', [target.sheetId, new Date().toISOString()]);
+  const scheduleEdits = new Map<string, string[]>(changedRows.map((u) => [u.id, u.changed.map((c) => c.columnId)]));
+  for (const r of newRows) scheduleEdits.set(r.id, Object.keys(r.cells));
+  await applySchedule(q, { sheetId: target.sheetId, userEmail: target.userEmail, via: 'schedule', canEditLocked, edits: scheduleEdits, lenient: true });
   return { created: newRows.length, updated: changedRows.length, unchanged, skipped, warnings: warn.list, warningCount: warn.count };
 }

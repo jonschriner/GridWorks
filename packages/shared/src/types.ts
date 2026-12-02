@@ -68,7 +68,9 @@ export interface Row {
 }
 
 export interface SheetSettings {
-  gantt?: { startColumnId?: string; endColumnId?: string };
+  gantt?: { startColumnId?: string; endColumnId?: string; baselineStartColumnId?: string; baselineEndColumnId?: string };
+  /** Dependency scheduling (predecessors, durations, working calendar). */
+  schedule?: import('./schedule/settings.js').ScheduleSettings;
   card?: { groupColumnId?: string };
   /** Number of leading columns that stay in place while scrolling horizontally. */
   frozenColumns?: number;

@@ -1,3 +1,4 @@
+import { applySchedule } from '../services/schedule.js';
 import { createHmac, randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { FormDefinition, FormDraft, FormRecord, FormSettings } from '@gridworks/shared';
@@ -208,6 +209,7 @@ export function formRoutes(app: FastifyInstance, ctx: AppContext, options: FormR
           ...Object.entries(cells).map(([columnId, newValue]) => ({ sheetId, rowId, columnId, action: 'cell.update', newValue, userEmail: FORM_SUBMITTER, via: 'form' as const })),
         ]);
         await q.query('UPDATE sheets SET updated_at=CURRENT_TIMESTAMP WHERE id=$1', [sheetId]);
+        await applySchedule(q, { sheetId, userEmail: FORM_SUBMITTER, via: 'schedule', canEditLocked: false, edits: new Map([[rowId, Object.keys(cells)]]), lenient: true });
         return { f, answers, copy };
       });
     } catch (error) {

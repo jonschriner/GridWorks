@@ -386,6 +386,17 @@ Smartsheet-style rules: **trigger → conditions → actions**, per sheet, manag
 After the importer has loaded `import_artifacts`, run `node apps/api/dist/automation-import-cli.js [--sheet <id>] [--owner <email>] [--dry-run] [--report file.json]`. It converts the captured workflow text into **disabled** rules and reports converted / partial / unconvertible counts; nothing is dropped silently. The Smartsheet UI capture has no action parameters (which cell, value, destination, message), so imported rules are drafts that list what a person must fill in. Groups of near-identical rules (for example one per operating company) are reported as routing-table candidates. The report names sheets and rules: keep it out of version control.
 ---
 
+### Dependencies, scheduling and Gantt
+
+Sheet settings → **Dependencies…** (Gantt view toolbar) enables Smartsheet-style scheduling by mapping Start, Finish, Duration, Predecessors and (optional) % Complete columns, plus a working-day calendar (weekdays and holidays). Stored in `settings.schedule`; links live in `row_dependencies` (migration `011_gantt.sql`).
+
+- **Predecessors**: `3FS+2d`, `5SS`, `7FF-1w`, `4SF`, comma-separated, plain row numbers default to FS. Lag units `d`, `w`, `h`, `m`; negative lag = lead. Durations (`5d`, `2w`) count working days only.
+- **Server-side cascade** on every write path (cell edit, bulk, add/delete/move/sort, forms, import, automations): only the affected successors are recalculated (incremental, capped at 10,000 changes), changes are audited with `via = schedule`, cycles are rejected (400, naming rows), and locked rows are not moved by a cascade unless the caller may edit locked rows (403 otherwise). Editing a dependent row's start adjusts the driving link's lag.
+- **Parents** roll up start/finish/duration and duration-weighted % complete from children.
+- **Gantt**: dependency arrows, drag to move or resize (cascades), baseline bars (baseline start/finish columns), critical path toggle, today line and Today button, day/week/month/quarter zoom.
+- **Smartsheet converter**: `convertSmartsheetSchedule` and friends in `@gridworks/shared` translate exported predecessor, duration and project settings values.
+- Limitations: cascades don't fire automations; parent rows support only FS/SS links; formula cells in schedule columns are left unmanaged; SF lag semantics and the converter's `projectSettings` field names are unconfirmed against real exports.
+
 ## Deploying to Azure
 
 ### 1. Register the two Entra apps

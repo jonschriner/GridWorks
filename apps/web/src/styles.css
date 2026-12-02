@@ -267,6 +267,20 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .gantt-chart .bar-done { fill: var(--blue); }
 .gantt-chart .bar.parent rect, .gantt-chart .bar.parent path { fill: #2b3645; }
 .gantt-chart .bar.milestone path { fill: #6a1b9a; }
+.gantt-chart .bar.draggable .bar-bg, .gantt-chart .bar.milestone.draggable { cursor: grab; }
+.gantt-chart .bar.dragging .bar-bg { opacity: .7; cursor: grabbing; }
+.gantt-chart .bar-handle { fill: transparent; cursor: ew-resize; }
+.gantt-chart .bar.critical .bar-bg { fill: #ef9a9a; }
+.gantt-chart .bar.critical .bar-done { fill: #c62828; }
+.gantt-chart .baseline-bar { fill: #9aa5b1; }
+.gantt-chart .dep-layer { pointer-events: none; }
+.gantt-chart .dep-arrow { fill: none; stroke: #5f6b7a; stroke-width: 1.2; }
+.gantt-chart .dep-arrow.critical { stroke: #c62828; }
+.gantt-chart .dep-head { fill: #5f6b7a; }
+.gantt-chart .dep-head.critical { fill: #c62828; }
+.gantt-error { color: #c62828; font-size: 12px; }
+.view-toolbar .check, .modal .check { display: inline-flex; align-items: center; gap: 4px; margin-right: 8px; }
+.modal .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; border: 0; padding: 0; }
 .lanes { flex: 1; display: flex; gap: 12px; padding: 14px; overflow: auto; align-items: flex-start; }
 .lane { flex: 0 0 270px; background: #eef1f5; border-radius: 6px; padding: 8px; min-height: 120px; }
 .lane.over { background: #dde9f8; outline: 2px dashed var(--blue-2); }

@@ -28,6 +28,7 @@ import { badRequest, forbidden, notFound } from '../../errors.js';
 import { requireSheet, type Access, type SheetRecord } from '../access.js';
 import { writeAudit } from '../audit.js';
 import { nowIso, touchSheet, updateCells } from '../cells.js';
+import { applySchedule } from '../schedule.js';
 import { loadColumns, loadRawRows, normalizeCell } from '../sheetData.js';
 import type { NotificationService } from '../notifications.js';
 import { createUpdateRequest } from '../updateRequests.js';
@@ -221,6 +222,7 @@ async function copyRow(a: Extract<AutomationAction, { type: 'copy_row' }>, env: 
       ...Object.entries(mapped.cells).map(([columnId, v]) => ({ sheetId: dest.sheet.id, rowId: id, columnId, action: 'cell.update', oldValue: null, newValue: v, userEmail: env.owner.email, via: 'automation' as const })),
     ]);
     await touchSheet(q, dest.sheet.id);
+    await applySchedule(q, { sheetId: dest.sheet.id, userEmail: env.owner.email, via: 'schedule', canEditLocked: true, edits: new Map([[id, Object.keys(mapped.cells)]]), structural: a.destination.position !== 'bottom', lenient: true });
   });
   const note = mapped.dropped.length ? ` Not copied (no matching column): ${mapped.dropped.join(', ')}.` : '';
   return {
@@ -242,6 +244,7 @@ async function moveRow(a: Extract<AutomationAction, { type: 'move_row' }>, env: 
         if (placements.length) {
           await writeAudit(q, [{ sheetId: env.sheet.id, rowId: env.rowId, action: 'row.move', userEmail: env.owner.email, via: 'automation' }]);
           await touchSheet(q, env.sheet.id);
+          await applySchedule(q, { sheetId: env.sheet.id, userEmail: env.owner.email, via: 'schedule', canEditLocked: true, structural: true });
         }
       } catch (e) {
         if (e instanceof HierarchyError) throw badRequest(e.message);
@@ -289,6 +292,9 @@ async function moveRow(a: Extract<AutomationAction, { type: 'move_row' }>, env: 
     ]);
     await touchSheet(q, env.sheet.id);
     await touchSheet(q, dest.sheet.id);
+    await q.query('DELETE FROM row_dependencies WHERE row_id = ANY($1::text[]) OR pred_row_id = ANY($1::text[])', [subtree]);
+    await applySchedule(q, { sheetId: env.sheet.id, userEmail: env.owner.email, via: 'schedule', canEditLocked: true, structural: true });
+    await applySchedule(q, { sheetId: dest.sheet.id, userEmail: env.owner.email, via: 'schedule', canEditLocked: true, edits: new Map([[env.rowId, Object.keys(rootCells)]]), structural: true, lenient: true });
     return { sheetId: dest.sheet.id, rowId: env.rowId, kind: 'added', changes: Object.entries(rootCells).map(([columnId, to]) => ({ columnId, from: null, to })), actor: env.owner.email };
   });
   const note = dropped.size ? ` Not carried over (no matching column): ${[...dropped].join(', ')}.` : '';
