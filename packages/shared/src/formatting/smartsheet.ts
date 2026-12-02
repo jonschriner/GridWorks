@@ -23,7 +23,7 @@ export interface ConvertColumn {
   type: ColumnType;
 }
 
-export type ConvertFailureCode = 'unparsed' | 'unknown-column' | 'unsupported' | 'bad-value' | 'empty-style' | 'bad-style';
+export type ConvertFailureCode = 'unparsed' | 'unknown-column' | 'unsupported' | 'bad-value' | 'empty-style' | 'bad-style' | 'truncated';
 
 export type ConvertResult = { ok: true; rule: CfRuleDefinition } | { ok: false; code: ConvertFailureCode; message: string };
 
@@ -83,6 +83,7 @@ interface RawCondition {
 const FIXED_OPERATORS: [string, string][] = [
   ['is not blank', 'notBlank'],
   ['is blank', 'blank'],
+  ['is a date', 'isDate'],
   ['is today', 'today'],
   ['is yesterday', 'yesterday'],
   ['is tomorrow', 'tomorrow'],
@@ -187,6 +188,10 @@ function toCondition(raw: RawCondition, col: ConvertColumn): CfCondition | { err
   const base = { type: 'condition' as const, columnId: col.id };
   const lower = raw.values.map((v) => v.text.trim().toLowerCase());
 
+  if (raw.op === 'isDate') {
+    return col.type === 'date' ? { ...base, op: 'notBlank' } : { error: fail('unsupported', '"is a date" is only supported on date columns.') };
+  }
+
   if (col.type === 'checkbox' && raw.values.length > 0) {
     const allChecked = lower.every((t) => CHECKED.has(t));
     const allUnchecked = lower.every((t) => UNCHECKED.has(t));
@@ -243,6 +248,8 @@ export interface SmartsheetRuleSource {
   text: string;
   /** Column titles the UI listed for the rule's target, when captured as a list. */
   formatColumns?: string[];
+  /** The capture cut the target column list short, so the columns are unrecoverable. */
+  truncated?: boolean;
 }
 
 /** Convert one rule. `style` is the captured style at the same index (see convertCapturedStyle). */
@@ -265,6 +272,7 @@ export function convertSmartsheetRule(source: SmartsheetRuleSource, rawStyle: un
 
   let scope: CfScope;
   if (targetText === 'the entire row') scope = { type: 'row' };
+  else if (source.truncated && /^the columns:\s*$/.test(targetText)) return fail('truncated', 'The captured column list was cut off.');
   else {
     let targetNames: string[] | null = null;
     if (targetText.startsWith('the columns: ')) {
@@ -318,8 +326,8 @@ export function convertSmartsheetArtifact(payload: unknown, columns: readonly Co
     let source: SmartsheetRuleSource | null = null;
     if (typeof r === 'string') source = { text: r };
     else if (typeof r === 'object' && r !== null && typeof (r as { rule?: unknown }).rule === 'string') {
-      const o = r as { rule: string; format_columns?: unknown };
-      source = { text: o.rule, formatColumns: Array.isArray(o.format_columns) ? o.format_columns.filter((x): x is string => typeof x === 'string') : undefined };
+      const o = r as { rule: string; format_columns?: unknown; was_truncated?: unknown };
+      source = { text: o.rule, formatColumns: Array.isArray(o.format_columns) ? o.format_columns.filter((x): x is string => typeof x === 'string') : undefined, truncated: o.was_truncated === true };
     }
     const res = source ? convertSmartsheetRule(source, styles[index], columns) : fail('unparsed', 'Rule entry is not text.');
     if (res.ok) report.converted.push({ index, rule: res.rule });

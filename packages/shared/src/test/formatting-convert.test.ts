@@ -128,6 +128,16 @@ describe('conversion failures are reported, not dropped', () => {
     assert.equal(code("If Status is 'x' then apply this format to the entire row", { bold: false }), 'empty-style');
     assert.equal(code("If Status is 'x' then apply this format to the entire row", null), 'bad-style');
   });
+  it('reports captures whose column list was cut off', () => {
+    const r = convertSmartsheetRule({ text: "If Status is 'x' then apply this format to the columns:", truncated: true }, style, columns);
+    assert.deepEqual(r.ok ? null : r.code, 'truncated');
+  });
+  it('maps "is a date" on date columns only', () => {
+    const ok = convertSmartsheetRule({ text: 'If Due Date is a date then apply this format to the entire row' }, style, columns);
+    assert.ok(ok.ok);
+    assert.equal(ok.ok && ok.rule.condition.items[0].type === 'condition' ? ok.rule.condition.items[0].op : null, 'notBlank');
+    assert.equal(code('If Status is a date then apply this format to the entire row'), 'unsupported');
+  });
 });
 
 describe('captured styles', () => {
