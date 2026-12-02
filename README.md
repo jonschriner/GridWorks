@@ -296,7 +296,7 @@ Sizing context: the Smartsheet source held 37 reports and 2 dashboards, so both 
 **Reports** (`/reports`, nav bar): a saved report pulls rows from several sheets (or a whole workspace) into one table.
 - **Sources:** pick sheets and/or workspaces; a workspace source also covers sheets added later.
 - **Columns by name:** each report column is matched to a sheet column by name (case-insensitive) or alias; virtual *Sheet* and *Workspace* columns are available. Sheets without a match show blanks.
-- **Query:** filter (same engine and dialog as sheet filters), up to 4 sort keys, up to 2 group keys, per-column summaries (sum, avg, count, distinct, ...), conditional formatting rules (same model as sheets).
+- **Query:** filter (same engine and dialog as sheet filters), up to 3 sort keys, up to 2 group keys, per-column summaries (sum, avg, count, distinct, ...), conditional formatting rules (same model as sheets).
 - **Write-back:** double-click a cell to edit the source sheet. It requires edit access to that sheet, is rejected for formula columns and rows locked to non-admins, is audited (`report.writeback`) and fires the sheet's automations. Each row links to its source row (`/sheets/:id?row=:rowId`).
 - **Export:** `GET /api/reports/:id/export?format=csv` (UTF-8, adds a "Source sheet" column). XLSX export belongs to the Excel import/export work.
 - **Builder:** sources, columns, filter, sort/group, summaries, formatting, with a debounced live preview.
