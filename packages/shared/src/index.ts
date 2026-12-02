@@ -14,3 +14,6 @@ export * from './fill.js';
 export * from './history.js';
 export * from './columnView.js';
 export * from './gridPlans.js';
+export * from './aggregate.js';
+export * from './reports.js';
+export * from './dashboard.js';
