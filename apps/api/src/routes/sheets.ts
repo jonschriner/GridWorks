@@ -38,6 +38,7 @@ import { bulkUpdateCells, lockedError, updateCells, type BulkRowUpdate } from '.
 import { pruneRulesForColumn } from '../services/formatting.js';
 import { loadColumns, loadRawRows, loadRows, loadSheetPayload, loadSummaryFields, normalizeCell } from '../services/sheetData.js';
 import { insertRows, updatePlacements, type NewRow } from '../services/rowBatch.js';
+import { applySchedule, checkScheduleSettings, rebuildSchedule, scheduleColumnGuard } from '../services/schedule.js';
 import { assertNoCrossSheetCycle, loadXRefs } from '../services/xrefs.js';
 import { body, currentUser, nowIso, params, query, requireString } from './util.js';
 
@@ -75,6 +76,7 @@ async function deleteRowsTx(q: Queryable, sheetId: string, rowIds: string[], use
   }
   await writeAudit(q, rows.map((r) => ({ sheetId, rowId: r.id, action: 'row.delete', oldValue: r.cells, userEmail: user.email })));
   await touch(q, sheetId);
+  await applySchedule(q, { sheetId, userEmail: user.email, via: 'schedule', canEditLocked, structural: true });
   return files;
 }
 
@@ -140,7 +142,14 @@ export function sheetRoutes(app: FastifyInstance, ctx: AppContext) {
       const invalid = validateColumnViewSettings(incoming);
       if (invalid) throw badRequest(invalid);
       const merged: SheetSettings = { ...sheet.settings, ...incoming };
-      await db.query('UPDATE sheets SET settings = $2::jsonb WHERE id = $1', [sheetId, toJson(merged)]);
+      if (incoming.schedule !== undefined) {
+        await requireSheet(db, user, sheetId, 'editColumns');
+        await db.tx(async (q) => {
+          await checkScheduleSettings(q, sheetId, incoming.schedule);
+          await q.query('UPDATE sheets SET settings = $2::jsonb WHERE id = $1', [sheetId, toJson(merged)]);
+          await rebuildSchedule(q, sheetId, user.email);
+        });
+      } else await db.query('UPDATE sheets SET settings = $2::jsonb WHERE id = $1', [sheetId, toJson(merged)]);
       db.mutations?.emit([{ sheetId, action: 'sheet.settings', userEmail: user.email }]);
     }
     const { sheet } = await requireSheet(db, user, sheetId, 'view');
@@ -220,6 +229,7 @@ export function sheetRoutes(app: FastifyInstance, ctx: AppContext) {
       }
       if (b.type !== undefined) {
         if (!COLUMN_TYPES.includes(b.type)) throw badRequest('Invalid column type');
+        if (b.type !== col.type) await scheduleColumnGuard(q, sheetId, columnId);
         next.type = b.type;
       }
       if (b.options !== undefined || b.type !== undefined) next.options = validateOptions(next.type, b.options ?? col.options);
@@ -302,6 +312,7 @@ export function sheetRoutes(app: FastifyInstance, ctx: AppContext) {
       const col = cols.find((c) => c.id === columnId);
       if (!col) throw notFound('Column not found');
       if (col.isPrimary) throw badRequest('The primary column cannot be deleted.');
+      await scheduleColumnGuard(q, sheetId, columnId);
       await q.query('DELETE FROM sheet_columns WHERE id = $1', [columnId]);
       await pruneRulesForColumn(q, sheetId, columnId);
       for (const r of await loadRawRows(q, sheetId)) {
@@ -338,7 +349,7 @@ export function sheetRoutes(app: FastifyInstance, ctx: AppContext) {
   app.post('/api/sheets/:sheetId/rows', async (req, reply) => {
     const user = currentUser(req);
     const { sheetId } = params<SheetParams>(req);
-    await requireSheet(db, user, sheetId, 'editRows');
+    const { role } = await requireSheet(db, user, sheetId, 'editRows');
     const b = body<{ position: InsertPosition; anchorRowId: string | null; cells: Record<string, unknown> }>(req);
     const position = b.position ?? 'bottom';
     if (!['above', 'below', 'child', 'top', 'bottom'].includes(position)) throw badRequest('Invalid position');
@@ -370,6 +381,7 @@ export function sheetRoutes(app: FastifyInstance, ctx: AppContext) {
         ...Object.entries(cells).map(([columnId, v]) => ({ sheetId, rowId: id, columnId, action: 'cell.update', oldValue: null, newValue: v, userEmail: user.email })),
       ]);
       await touch(q, sheetId);
+      await applySchedule(q, { sheetId, userEmail: user.email, via: 'schedule', canEditLocked: atLeast(role, 'admin'), edits: new Map([[id, Object.keys(cells)]]), structural: position !== 'bottom' });
       created = cells;
     });
     await ctx.automations.dispatch({
@@ -520,6 +532,9 @@ export function sheetRoutes(app: FastifyInstance, ctx: AppContext) {
         ]),
       );
       if (added.length) await touch(q, sheetId);
+      const edits = new Map<string, string[]>(changed.map((c) => [c.rowId, c.changes.map((x) => x.columnId)]));
+      for (const a of added) edits.set(a.rowId, Object.keys(a.cells));
+      await applySchedule(q, { sheetId, userEmail: user.email, via: 'schedule', canEditLocked, edits, structural: existingMoves.length > 0 || planned.some((n) => n.position !== 'bottom') });
       return { changed, added };
     });
     for (const c of result.changed) await ctx.automations.dispatch({ sheetId, rowId: c.rowId, kind: 'changed', changes: c.changes, actor: user.email });
@@ -555,6 +570,7 @@ export function sheetRoutes(app: FastifyInstance, ctx: AppContext) {
         if (placements.length) {
           await writeAudit(q, [{ sheetId, rowId, action: `row.${path}`, userEmail: user.email }]);
           await touch(q, sheetId);
+          await applySchedule(q, { sheetId, userEmail: user.email, via: 'schedule', canEditLocked: atLeast(role, 'admin'), structural: true });
         }
       });
       return { rows: await loadRows(db, sheetId) };
@@ -606,6 +622,7 @@ export function sheetRoutes(app: FastifyInstance, ctx: AppContext) {
       await applyPlacements(q, sheetId, user, placements);
       await writeAudit(q, [{ sheetId, action: 'rows.sort', newValue: keys, userEmail: user.email }]);
       await touch(q, sheetId);
+      await applySchedule(q, { sheetId, userEmail: user.email, via: 'schedule', canEditLocked: true, structural: true });
     });
     return { rows: await loadRows(db, sheetId) };
   });
