@@ -1,4 +1,6 @@
 import Fastify, { type FastifyInstance } from 'fastify';
+import { promisify } from 'node:util';
+import { gzip, constants as zc } from 'node:zlib';
 import type { AppContext } from './context.js';
 import { HttpError } from './errors.js';
 import { collabRoutes } from './routes/collab.js';
@@ -24,6 +26,7 @@ import { identify } from './services/adminIdentity.js';
 import { staticHandler } from './static.js';
 
 const PUBLIC_PREFIXES = ['/api/health', '/api/config', '/api/public/', '/api/dev/users'];
+const gzipAsync = (b: string | Buffer) => promisify(gzip)(b, { level: zc.Z_BEST_SPEED });
 
 export interface BuildOptions {
   forms?: FormRouteOptions;
@@ -49,9 +52,19 @@ export async function buildApp(ctx: AppContext, opts: BuildOptions = {}): Promis
     req.user = await identify(ctx, await ctx.auth.authenticate(req.headers));
   });
 
-  app.addHook('onSend', async (_req, reply, payload) => {
+  app.addHook('onSend', async (req, reply, payload) => {
     reply.header('x-frame-options', 'DENY');
     reply.header('referrer-policy', 'no-referrer');
+    // Sheet payloads run to tens of MB of JSON; gzip is the difference between seconds and minutes over a VPN.
+    const type = String(reply.getHeader('content-type') ?? '');
+    const compressible = /json|text\/|javascript/.test(type) && !type.includes('event-stream');
+    const size = typeof payload === 'string' ? payload.length : Buffer.isBuffer(payload) ? payload.length : 0;
+    if (compressible && size >= 2048 && !reply.getHeader('content-encoding') && /\bgzip\b/.test(String(req.headers['accept-encoding'] ?? ''))) {
+      reply.header('content-encoding', 'gzip');
+      reply.header('vary', 'accept-encoding');
+      reply.removeHeader('content-length');
+      return gzipAsync(payload as string | Buffer);
+    }
     return payload;
   });
 
