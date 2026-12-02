@@ -60,6 +60,8 @@ export interface Row {
   values: Record<string, CellValue>;
   commentCount: number;
   attachmentCount: number;
+  /** Locked rows can only be changed by admins and owners (and by automations). */
+  locked: boolean;
   updatedAt: string;
 }
 

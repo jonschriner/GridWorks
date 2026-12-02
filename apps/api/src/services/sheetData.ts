@@ -41,16 +41,18 @@ export interface RawRow {
   parentId: string | null;
   sortOrder: number;
   cells: Record<string, CellRaw>;
+  locked: boolean;
   updatedAt: string;
 }
 
 export async function loadRawRows(q: Queryable, sheetId: string): Promise<RawRow[]> {
-  const rows = await q.query<Record<string, unknown>>('SELECT id, parent_id, sort_order, cells, updated_at FROM sheet_rows WHERE sheet_id = $1', [sheetId]);
+  const rows = await q.query<Record<string, unknown>>('SELECT id, parent_id, sort_order, cells, locked, updated_at FROM sheet_rows WHERE sheet_id = $1', [sheetId]);
   return rows.map((r) => ({
     id: r.id as string,
     parentId: (r.parent_id as string | null) ?? null,
     sortOrder: num(r.sort_order),
     cells: json<Record<string, CellRaw>>(r.cells, {}),
+    locked: bool(r.locked),
     updatedAt: iso(r.updated_at),
   }));
 }
@@ -79,6 +81,7 @@ export async function loadRows(q: Queryable, sheetId: string, columns?: Column[]
     values: values.get(r.id) ?? {},
     commentCount: comments.get(r.id) ?? 0,
     attachmentCount: attachments.get(r.id) ?? 0,
+    locked: r.locked,
     updatedAt: r.updatedAt,
   }));
 }

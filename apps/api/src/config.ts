@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { isValidTimeZone } from '@gridworks/shared';
 
 export interface OidcIssuerConfig {
   kind: 'workforce' | 'external';
@@ -37,6 +38,12 @@ export interface Config {
   };
   publicBaseUrl: string;
   updateRequestSecret: string;
+  automations: {
+    /** IANA zone in which "date reached" times and "record a date" are interpreted. */
+    timeZone: string;
+    /** Scheduler period for date triggers; 0 disables the scheduler. */
+    tickSeconds: number;
+  };
   oidc: OidcIssuerConfig[];
   webDistDir: string;
   logLevel: string;
@@ -85,6 +92,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const captchaSecret = env.FORM_TURNSTILE_SECRET;
   if (Boolean(captchaSiteKey) !== Boolean(captchaSecret)) throw new Error('Set both FORM_TURNSTILE_SITE_KEY and FORM_TURNSTILE_SECRET.');
   const defaultWebDist = fileURLToPath(new URL('../../web/dist/', import.meta.url));
+  const timeZone = env.AUTOMATION_TIMEZONE || 'UTC';
+  if (!isValidTimeZone(timeZone)) throw new Error(`AUTOMATION_TIMEZONE "${timeZone}" is not a valid IANA time zone`);
+  const tickSeconds = Number(env.AUTOMATION_TICK_SECONDS ?? 60);
+  if (!Number.isFinite(tickSeconds) || tickSeconds < 0) throw new Error('AUTOMATION_TICK_SECONDS must be a number >= 0 (0 disables the scheduler)');
   return {
     port,
     host: env.HOST ?? '0.0.0.0',
@@ -110,6 +121,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     },
     publicBaseUrl: (env.PUBLIC_BASE_URL ?? `http://localhost:${env.WEB_PORT ?? 5173}`).replace(/\/$/, ''),
     updateRequestSecret: secret || 'dev-only-insecure-update-request-secret-change-me',
+    automations: { timeZone, tickSeconds },
     oidc,
     webDistDir: env.WEB_DIST_DIR ?? defaultWebDist,
     logLevel: env.LOG_LEVEL ?? 'info',

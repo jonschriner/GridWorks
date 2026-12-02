@@ -1,13 +1,16 @@
 import { buildApp } from './app.js';
 import { createContext } from './bootstrap.js';
 import { loadConfig, loadDotEnv } from './config.js';
+import { startAutomationScheduler } from './services/automation/scheduler.js';
 
 loadDotEnv();
 const cfg = loadConfig();
 const ctx = await createContext(cfg);
 const app = await buildApp(ctx, { logger: { level: cfg.logLevel } });
+const stopScheduler = startAutomationScheduler(ctx.automations, cfg.automations.tickSeconds);
 
 const close = async () => {
+  stopScheduler();
   await app.close();
   await ctx.db.close();
   process.exit(0);

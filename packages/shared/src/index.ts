@@ -6,3 +6,4 @@ export * from './filter.js';
 export * from './sort.js';
 export * from './find.js';
 export * from './forms.js';
+export * from './automation.js';

@@ -280,3 +280,28 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .public-card .row-title { font-size: 16px; border-left: 3px solid var(--blue); padding-left: 8px; }
 .public-card blockquote { margin: 8px 0; padding: 8px 12px; background: #f6f8fa; border-left: 3px solid var(--line); }
 .public-card form button { margin-top: 10px; }
+
+/* Automation dialog */
+.auto-head { display: flex; align-items: flex-start; gap: 12px; }
+.auto-head p { flex: 1; margin: 0 0 8px; }
+.auto-list { list-style: none; margin: 0; padding: 0; }
+.auto-item { display: flex; align-items: flex-start; gap: 10px; padding: 10px 0; border-top: 1px solid var(--line-2); }
+.auto-summary { flex: 1; min-width: 0; }
+.auto-meta { margin-top: 4px; font-size: 12px; }
+.auto-buttons { display: flex; gap: 2px; }
+.auto-status { font-size: 12px; padding: 1px 6px; border-radius: 9px; background: var(--head); }
+.auto-status.success { color: var(--ok); background: #e7f4e8; }
+.auto-status.failed { color: var(--danger); background: #fdecec; }
+.auto-status.skipped, .auto-status.running { color: var(--amber); background: #fff3e0; }
+.auto-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.auto-table th, .auto-table td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--line-2); vertical-align: top; }
+.auto-editor section { margin-top: 14px; }
+.auto-editor h3, .auto-head + h3 { font-size: 13px; margin: 0 0 6px; }
+.auto-field { display: flex; flex-direction: column; gap: 3px; font-size: 13px; }
+.auto-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0; }
+.auto-block { display: flex; flex-direction: column; gap: 6px; margin: 6px 0; padding: 0; border: 0; }
+.auto-block legend { font-size: 12px; color: var(--muted); padding: 0; }
+.auto-action { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin: 8px 0; display: flex; flex-direction: column; gap: 6px; background: #fbfcfd; }
+.auto-check { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.auto-warn { background: #fff8e6; border: 1px solid #f1d58a; color: var(--amber); padding: 6px 10px; border-radius: 4px; font-size: 13px; margin: 8px 0; }
+.auto-warn ul { margin: 4px 0 0; padding-left: 18px; }

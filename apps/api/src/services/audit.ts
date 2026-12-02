@@ -10,7 +10,7 @@ export interface AuditInput {
   oldValue?: unknown;
   newValue?: unknown;
   userEmail: string;
-  via?: 'app' | 'update_request' | 'seed' | 'api' | 'form';
+  via?: 'app' | 'update_request' | 'seed' | 'api' | 'form' | 'automation';
 }
 
 export async function writeAudit(q: Queryable, entries: AuditInput[]): Promise<void> {

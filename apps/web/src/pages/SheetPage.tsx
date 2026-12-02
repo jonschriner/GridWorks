@@ -22,6 +22,7 @@ import {
   type SortKey,
 } from '@gridworks/shared';
 import { api, type Contact } from '../api';
+import { AutomationDialog } from '../components/AutomationDialog';
 import { CardView } from '../components/CardView';
 import { ColumnDialog } from '../components/ColumnDialog';
 import { FilterDialog, type FilterDraftSource } from '../components/FilterDialog';
@@ -86,6 +87,7 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
   const [columnDialog, setColumnDialog] = useState<{ column: Column | null } | null>(null);
   const [formsOpen, setFormsOpen] = useState(false);
   const [sharing, setSharing] = useState(false);
+  const [automating, setAutomating] = useState(false);
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [formulaText, setFormulaText] = useState('');
   const [focusToken, setFocusToken] = useState(0);
@@ -371,6 +373,7 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
         </div>
         {can(role, userType, 'manageForms') && <button onClick={() => setFormsOpen(true)}>Forms</button>}
         <button onClick={() => setPanel(panel === 'summary' ? null : 'summary')}>Summary</button>
+        {perm.request && <button onClick={() => setAutomating(true)}>Automation</button>}
         <button className="primary" onClick={() => setSharing(true)}>
           Share
         </button>
@@ -659,6 +662,7 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
           }}
         />
       )}
+      {automating && <AutomationDialog sheetId={sheetId} columns={data.columns} onClose={() => setAutomating(false)} />}
       {sharing && (
         <ShareDialog
           scope="sheet"
