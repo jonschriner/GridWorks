@@ -22,11 +22,17 @@ export async function loadCfRules(q: Queryable, sheetId: string): Promise<CfRule
 }
 
 export async function loadCellFormats(q: Queryable, sheetId: string): Promise<CellFormats> {
-  const rows = await q.query<{ row_id: string; column_id: string; format: unknown }>('SELECT row_id, column_id, format FROM sheet_cell_formats WHERE sheet_id = $1', [sheetId]);
+  // One result row per sheet row: hundreds of thousands of per-cell rows in a single result set crash PGlite's WASM heap.
+  const rows = await q.query<{ row_id: string; formats: unknown }>(
+    'SELECT row_id, jsonb_object_agg(column_id, format) AS formats FROM sheet_cell_formats WHERE sheet_id = $1 GROUP BY row_id',
+    [sheetId],
+  );
   const out: CellFormats = {};
   for (const r of rows) {
-    const style = sanitizeStyle(json<unknown>(r.format, null));
-    if (style) (out[r.row_id] ??= {})[r.column_id] = style;
+    for (const [columnId, raw] of Object.entries(json<Record<string, unknown>>(r.formats, {}))) {
+      const style = sanitizeStyle(raw);
+      if (style) (out[r.row_id] ??= {})[columnId] = style;
+    }
   }
   return out;
 }
