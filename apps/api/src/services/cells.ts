@@ -3,6 +3,7 @@ import { bool, json, toJson, type Queryable } from '../db/index.js';
 import { badRequest, forbidden, notFound } from '../errors.js';
 import { writeAudit, type AuditInput } from './audit.js';
 import { loadColumns, loadRawRows, normalizeCell } from './sheetData.js';
+import { updateRowCells } from './rowBatch.js';
 
 export const nowIso = () => new Date().toISOString();
 
@@ -82,20 +83,20 @@ export async function bulkUpdateCells(
   const merged = new Map<string, Record<string, unknown>>();
   for (const it of opts.items) merged.set(it.rowId, { ...merged.get(it.rowId), ...it.updates });
   const out: { rowId: string; changes: CellChange[] }[] = [];
-  const now = nowIso();
+  const writes: { id: string; cells: Record<string, CellRaw> }[] = [];
+  const audits: AuditInput[] = [];
   for (const [rowId, updates] of merged) {
     const row = byId.get(rowId);
     if (!row) throw notFound('Row not found');
     if (row.locked && !opts.canEditLocked) throw lockedError();
     const { cells, changes } = mergeCells(opts.columns, row.cells, updates);
     if (!changes.length) continue;
-    await q.query('UPDATE sheet_rows SET cells = $2::jsonb, updated_at = $3, updated_by = $4 WHERE id = $1', [rowId, toJson(cells), now, opts.userEmail]);
-    await writeAudit(
-      q,
-      changes.map((c) => ({ sheetId: opts.sheetId, rowId, columnId: c.columnId, action: 'cell.update', oldValue: c.from, newValue: c.to, userEmail: opts.userEmail, via: opts.via })),
-    );
+    writes.push({ id: rowId, cells });
+    for (const c of changes) audits.push({ sheetId: opts.sheetId, rowId, columnId: c.columnId, action: 'cell.update', oldValue: c.from, newValue: c.to, userEmail: opts.userEmail, via: opts.via });
     out.push({ rowId, changes });
   }
+  await updateRowCells(q, opts.sheetId, writes, opts.userEmail);
+  await writeAudit(q, audits);
   if (out.length) await touchSheet(q, opts.sheetId);
   return out;
 }

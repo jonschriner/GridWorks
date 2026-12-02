@@ -4,6 +4,7 @@ import {
   COLUMN_TYPES,
   HierarchyError,
   MAX_SORT_KEYS,
+  SORT_GAP,
   planIndent,
   planInsert,
   planMove,
@@ -36,6 +37,7 @@ import { listAudit, writeAudit } from '../services/audit.js';
 import { bulkUpdateCells, lockedError, updateCells, type BulkRowUpdate } from '../services/cells.js';
 import { pruneRulesForColumn } from '../services/formatting.js';
 import { loadColumns, loadRawRows, loadRows, loadSheetPayload, loadSummaryFields, normalizeCell } from '../services/sheetData.js';
+import { insertRows, updatePlacements, type NewRow } from '../services/rowBatch.js';
 import { body, currentUser, nowIso, params, query, requireString } from './util.js';
 
 type SheetParams = { sheetId: string };
@@ -444,33 +446,73 @@ export function sheetRoutes(app: FastifyInstance, ctx: AppContext) {
       const items: BulkRowUpdate[] = (updates as { rowId: string; cells: Record<string, unknown> }[]).map((u) => ({ rowId: u.rowId, updates: u.cells }));
       const changed = await bulkUpdateCells(q, { sheetId, items, userEmail: user.email, via: 'app', canEditLocked, columns: cols });
       const names = cols.map((c) => c.name);
+      const colById = new Map(cols.map((c) => [c.id, c]));
       let tree = planned.length ? await treeRows(q, sheetId) : [];
+      const known = new Set(tree.map((r) => r.id));
+      // Appending at the end of a sibling list (the paste / import case) needs only the current last sort order.
+      let lastSort = new Map<string | null, number>();
+      const indexTails = () => {
+        lastSort = new Map();
+        for (const r of tree) {
+          const key = r.parentId && known.has(r.parentId) ? r.parentId : null;
+          lastSort.set(key, Math.max(lastSort.get(key) ?? -Infinity, r.sortOrder));
+        }
+      };
+      if (planned.length) indexTails();
+      const created: NewRow[] = [];
+      const moved = new Map<string, RowPlacement>();
       const added: { rowId: string; cells: Record<string, CellRaw> }[] = [];
       for (const n of planned) {
         const cells: Record<string, CellRaw> = {};
         for (const [colId, v] of Object.entries(n.cells)) {
-          const col = cols.find((c) => c.id === colId);
+          const col = colById.get(colId);
           if (!col) throw badRequest(`Unknown column ${colId}`);
           const norm = normalizeCell(col, v, names);
           if (norm !== null) cells[colId] = norm;
         }
         const anchorId = n.anchorIndex !== undefined ? planned[n.anchorIndex].id : n.anchorRowId ?? null;
-        if (anchorId && !tree.some((r) => r.id === anchorId)) throw notFound('Anchor row not found');
-        const placements = planInsert(tree, n.position, anchorId, n.id);
-        const mine = placements.find((p) => p.id === n.id)!;
-        const now = nowIso();
-        await q.query(
-          'INSERT INTO sheet_rows (id, sheet_id, parent_id, sort_order, cells, created_by, created_at, updated_by, updated_at) VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $6, $7)',
-          [n.id, sheetId, mine.parentId, mine.sortOrder, toJson(cells), user.email, now],
-        );
-        await applyPlacements(q, sheetId, user, placements, n.id);
-        tree = applyPlan([...tree, { id: n.id, parentId: mine.parentId, sortOrder: mine.sortOrder }], placements);
-        await writeAudit(q, [
-          { sheetId, rowId: n.id, action: 'row.create', userEmail: user.email },
-          ...Object.entries(cells).map(([columnId, v]) => ({ sheetId, rowId: n.id, columnId, action: 'cell.update', oldValue: null, newValue: v, userEmail: user.email })),
-        ]);
+        if (anchorId && !known.has(anchorId)) throw notFound('Anchor row not found');
+        let mine: RowPlacement;
+        if ((n.position === 'bottom' || !anchorId) && n.position !== 'top') {
+          mine = { id: n.id, parentId: null, sortOrder: lastSort.has(null) ? lastSort.get(null)! + SORT_GAP : SORT_GAP };
+        } else if (n.position === 'child' && anchorId) {
+          mine = { id: n.id, parentId: anchorId, sortOrder: lastSort.has(anchorId) ? lastSort.get(anchorId)! + SORT_GAP : SORT_GAP };
+        } else {
+          const placements = planInsert(tree, n.position, anchorId, n.id);
+          mine = placements.find((p) => p.id === n.id)!;
+          for (const p of placements) if (p.id !== n.id) moved.set(p.id, p);
+          tree = applyPlan([...tree, { id: n.id, parentId: mine.parentId, sortOrder: mine.sortOrder }], placements);
+          known.add(n.id);
+          created.push({ id: n.id, parentId: mine.parentId, sortOrder: mine.sortOrder, cells });
+          indexTails();
+          added.push({ rowId: n.id, cells });
+          continue;
+        }
+        tree.push({ id: n.id, parentId: mine.parentId, sortOrder: mine.sortOrder });
+        known.add(n.id);
+        lastSort.set(mine.parentId, mine.sortOrder);
+        created.push({ id: n.id, parentId: mine.parentId, sortOrder: mine.sortOrder, cells });
         added.push({ rowId: n.id, cells });
       }
+      // Renumbered siblings can include rows created earlier in this request; fold those into their insert.
+      const createdById = new Map(created.map((c) => [c.id, c]));
+      const existingMoves: RowPlacement[] = [];
+      for (const p of moved.values()) {
+        const mineRow = createdById.get(p.id);
+        if (mineRow) {
+          mineRow.parentId = p.parentId;
+          mineRow.sortOrder = p.sortOrder;
+        } else existingMoves.push(p);
+      }
+      await insertRows(q, sheetId, created, user.email);
+      await updatePlacements(q, sheetId, existingMoves, user.email);
+      await writeAudit(
+        q,
+        added.flatMap((a) => [
+          { sheetId, rowId: a.rowId, action: 'row.create', userEmail: user.email },
+          ...Object.entries(a.cells).map(([columnId, v]) => ({ sheetId, rowId: a.rowId, columnId, action: 'cell.update', oldValue: null, newValue: v, userEmail: user.email })),
+        ]),
+      );
       if (added.length) await touch(q, sheetId);
       return { changed, added };
     });

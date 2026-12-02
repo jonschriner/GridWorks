@@ -352,3 +352,17 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .col-menu { min-width: 200px; z-index: 60; }
 .menu-check { display: flex; align-items: center; gap: 8px; padding: 4px 12px; cursor: pointer; font-size: 13px; }
 .menu-check:hover { background: var(--blue-soft); }
+
+/* import / export */
+.import-opts { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 8px 0; }
+.import-name { display: block; margin: 8px 0; }
+.import-name input { width: 280px; }
+.import-table-wrap { max-height: 45vh; overflow: auto; border: 1px solid var(--line); border-radius: 6px; }
+.import-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.import-table th, .import-table td { padding: 4px 8px; text-align: left; border-bottom: 1px solid var(--line); }
+.import-off { opacity: 0.5; }
+.import-warnings { max-height: 160px; overflow: auto; font-size: 12px; }
+.export-menu { min-width: 220px; }
+.export-page { display: flex; gap: 8px; align-items: center; padding: 6px 12px; border-top: 1px solid var(--line); }
+.export-note { padding: 4px 12px; font-size: 12px; }
+.export-import { border-top: 1px solid var(--line) !important; }

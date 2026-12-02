@@ -5,6 +5,7 @@ import { collabRoutes } from './routes/collab.js';
 import { filterRoutes } from './routes/filters.js';
 import { formRoutes, type FormRouteOptions } from './routes/forms.js';
 import { formattingRoutes } from './routes/formatting.js';
+import { importExportRoutes } from './routes/importExport.js';
 import { metaRoutes } from './routes/meta.js';
 import { shareRoutes } from './routes/shares.js';
 import { sheetRoutes } from './routes/sheets.js';
@@ -67,6 +68,7 @@ export async function buildApp(ctx: AppContext, opts: BuildOptions = {}): Promis
   updateRequestRoutes(app, ctx);
   formRoutes(app, ctx, opts.forms);
   automationRoutes(app, ctx);
+  importExportRoutes(app, ctx);
 
   app.setNotFoundHandler(staticHandler(ctx.cfg.webDistDir));
   return app;

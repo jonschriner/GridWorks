@@ -3,6 +3,7 @@ import type { Me, Workspace } from '@gridworks/shared';
 import { roleRank } from '@gridworks/shared';
 import { api } from '../api';
 import { ErrorNote } from '../components/Modal';
+import { ImportDialog } from '../components/ImportDialog';
 import { ShareDialog } from '../components/ShareDialog';
 import { relTime } from '../format';
 import { Link, navigate } from '../router';
@@ -11,6 +12,7 @@ export function Home({ me, internalDomains }: { me: Me; internalDomains: string[
   const [workspaces, setWorkspaces] = useState<Workspace[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [sharing, setSharing] = useState<Workspace | null>(null);
+  const [importTo, setImportTo] = useState<string | null>(null);
   const load = () => api.workspaces().then(setWorkspaces, (e) => setError(e.message));
   useEffect(() => {
     load();
@@ -47,6 +49,7 @@ export function Home({ me, internalDomains }: { me: Me; internalDomains: string[
         <div className="banner">You are signed in as an outside collaborator. You can only see sheets that were shared with you, and you cannot share them further.</div>
       )}
       <ErrorNote error={error} />
+      {importTo && <ImportDialog target={{ kind: 'new', workspaceId: importTo }} onClose={() => setImportTo(null)} onDone={(id) => navigate(`/sheets/${id}`)} />}
       {workspaces === null && <p className="muted">Loading…</p>}
       {workspaces?.length === 0 && <p className="muted">Nothing has been shared with you yet.</p>}
       {workspaces?.map((w) => (
@@ -69,6 +72,7 @@ export function Home({ me, internalDomains }: { me: Me; internalDomains: string[
                 + New sheet
               </button>
             )}
+            {internal && roleRank(w.role) >= roleRank('editor') && <button onClick={() => setImportTo(w.id)}>Import file…</button>}
             {internal && roleRank(w.role) >= roleRank('admin') && <button onClick={() => setSharing(w)}>Share workspace</button>}
             {internal && w.role === 'owner' && (
               <button

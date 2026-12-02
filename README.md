@@ -289,6 +289,28 @@ See `.env.example` for every variable. The important ones:
 
 ---
 
+## Excel / CSV import and export
+
+**Import** (Home → *Import file…* creates a new sheet; sheet toolbar → *Export / Import → Import from file…* adds to an existing one). Upload `.xlsx` or `.csv`/`.tsv` (UTF-8 or Windows-1252, up to `MAX_UPLOAD_MB`), preview, then adjust: worksheet, header row (auto-detected, can sit under a title block), per-column include/name/type (text, number, date, checkbox, dropdown, contact, percent — inferred from the data, overridable) and primary column. Indentation (Excel indent/outline level, or leading spaces in CSV) can become row hierarchy. Into an existing sheet, map file columns to sheet columns and either **append** or **update by key column** (case-insensitive match; locked rows are skipped unless admin). Unconvertible values become blanks and are reported as warnings. Limits: 50,000 rows, 200 columns, 2M cells; xlsx zips are size-checked (zip bombs) and legacy `.xls` is refused. Imported formula cells arrive as their values; a leading `'` (added by our CSV export) is stripped.
+
+**Export** (`POST /api/sheets/:id/export`) honours the active filter (inline definition or saved `filterId`), hidden columns (`columnIds`) and the caller's `view` permission — anyone who can open a sheet can export it, nobody else can (404).
+
+| Format | Details |
+| --- | --- |
+| `xlsx` | Real dates and numbers with Excel number formats (currency, percent, date), bold shaded header row frozen with the sheet's frozen columns, autofilter, hierarchy as cell indent + row outline, fills/fonts resolved from conditional and static formats, dropdown validation, checkboxes as booleans. Formulas export as values; `includeFormulas: true` writes same-row formulas as Excel formulas (untranslatable ones fall back to the value). |
+| `csv` | UTF-8 with BOM, ISO dates, `12.5%`, optional `hierarchy: "indent"`. Text starting with `= + - @` is prefixed with `'` to prevent CSV/formula injection. |
+| `html` | Print view: escaped HTML with `@page` size/orientation (`paper`, `orientation`, `fontSize`), repeating header row, fills and indentation, sent with a locked-down CSP. The web app prints it from a hidden iframe (Print / PDF…). |
+
+Endpoints: `POST /api/imports?filename=` (octet-stream) → analysis + token; `POST /api/imports/:token/analyze`; `.../commit-new`; `.../commit-existing`. Parsed uploads wait in an in-process store (20 min, 4 per user).
+
+**Library choice:** [exceljs](https://github.com/exceljs/exceljs) reads and writes cell styles, fills, number formats, frozen panes, outline levels, data validation and autofilter in one maintained package. SheetJS Community on npm is stuck at 0.18.5 (known advisories) and doesn't write styles. CSV uses a small in-repo RFC 4180 parser, so no dependency.
+
+**Bulk performance.** Profiling `/cells/bulk` showed the time was N+1 statements (one insert per row, one audit insert per row and per cell). Row inserts, placement updates, cell updates and audit writes are now multi-row statements (`jsonb_to_recordset`, 500 rows per statement): 5,000 new rows through `/cells/bulk` take ~4 s (previously ~20 s extrapolated from 1,000 rows = 4.3 s); a 6,000-row import takes ~0.5 s.
+
+Gaps: automations are not triggered by imported rows; xlsx import loads the workbook in memory (bounded by the limits above); time-of-day in dates is dropped; the upload store is per process (use sticky sessions with several instances); export ignores the on-screen sort order and cross-sheet/report data.
+
+---
+
 ## Automations
 
 Smartsheet-style rules: **trigger → conditions → actions**, per sheet, managed from the **Automation** button in the sheet toolbar (internal editors and above).

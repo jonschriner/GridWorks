@@ -61,6 +61,8 @@ import { FilterMenu } from '../components/FilterMenu';
 import { FindBar } from '../components/FindBar';
 import { FormBuilder } from '../components/FormBuilder';
 import { ConditionalFormattingDialog } from '../components/ConditionalFormattingDialog';
+import { ExportMenu } from '../components/ExportMenu';
+import { ImportDialog } from '../components/ImportDialog';
 import { FormatToolbar, type FormatScope } from '../components/FormatToolbar';
 import { GanttView } from '../components/GanttView';
 import { Grid, type RowCommand, type Selection } from '../components/Grid';
@@ -142,6 +144,7 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
   const [savedFilters, setSavedFilters] = useState<SavedFilter[]>([]);
   const [filterDialog, setFilterDialog] = useState<FilterDraftSource | null>(null);
   const [sortDialog, setSortDialog] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [find, setFind] = useState<{ open: boolean; query: string; caseSensitive: boolean; index: number; focus: number }>({ open: false, query: '', caseSensitive: false, index: 0, focus: 0 });
   const [revealToken, setRevealToken] = useState(0);
 
@@ -649,6 +652,13 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
         <button className={viewSorted ? 'on' : ''} onClick={() => setSortDialog(true)} aria-haspopup="dialog">
           ⇅ Sort
         </button>
+        <ExportMenu
+          sheetId={sheetId}
+          filter={activeFilter?.definition ?? null}
+          columnIds={columns.filter((c) => !hiddenSet.has(c.id)).map((c) => c.id)}
+          onError={flash}
+          onImport={perm.editRows && userType === 'internal' ? () => setImporting(true) : undefined}
+        />
         {view === 'grid' && (
           <HiddenColumnsMenu
             columns={columns}
@@ -904,6 +914,16 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
         <div className="toast" role="alert" onClick={() => setToast(null)}>
           {toast}
         </div>
+      )}
+      {importing && (
+        <ImportDialog
+          target={{ kind: 'existing', sheetId }}
+          onClose={() => setImporting(false)}
+          onDone={() => {
+            setImporting(false);
+            load();
+          }}
+        />
       )}
       {formsOpen && can(role, userType, 'manageForms') && <FormBuilder sheetId={sheetId} columns={columns} onClose={() => setFormsOpen(false)} />}
       {columnDialog && (

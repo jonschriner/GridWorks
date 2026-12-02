@@ -13,13 +13,28 @@ export interface AuditInput {
   via?: 'app' | 'update_request' | 'seed' | 'api' | 'form' | 'automation';
 }
 
+const AUDIT_CHUNK = 500;
+
 export async function writeAudit(q: Queryable, entries: AuditInput[]): Promise<void> {
   const now = new Date().toISOString();
-  for (const e of entries) {
+  // One statement per chunk (jsonb_to_recordset) instead of one per entry: bulk edits write thousands.
+  for (let i = 0; i < entries.length; i += AUDIT_CHUNK) {
+    const part = entries.slice(i, i + AUDIT_CHUNK).map((e) => ({
+      id: randomUUID(),
+      sheet_id: e.sheetId,
+      row_id: e.rowId ?? null,
+      column_id: e.columnId ?? null,
+      action: e.action,
+      old_value: e.oldValue === undefined ? null : e.oldValue,
+      new_value: e.newValue === undefined ? null : e.newValue,
+      user_email: e.userEmail,
+      via: e.via ?? 'app',
+    }));
     await q.query(
       `INSERT INTO audit_log (id, sheet_id, row_id, column_id, action, old_value, new_value, user_email, via, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8, $9, $10)`,
-      [randomUUID(), e.sheetId, e.rowId ?? null, e.columnId ?? null, e.action, toJson(e.oldValue), toJson(e.newValue), e.userEmail, e.via ?? 'app', now],
+       SELECT x.id, x.sheet_id, x.row_id, x.column_id, x.action, x.old_value, x.new_value, x.user_email, x.via, $2::timestamptz
+         FROM jsonb_to_recordset($1::jsonb) AS x(id text, sheet_id text, row_id text, column_id text, action text, old_value jsonb, new_value jsonb, user_email text, via text)`,
+      [toJson(part), now],
     );
   }
 }

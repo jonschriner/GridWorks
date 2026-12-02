@@ -31,6 +31,29 @@ import type {
   Workspace,
 } from '@gridworks/shared';
 
+export interface ImportAnalysis {
+  token: string;
+  fileName: string;
+  kind: 'xlsx' | 'csv';
+  sheets: { name: string; rows: number }[];
+  sheet: string;
+  headerRow: number;
+  rowCount: number;
+  columns: { index: number; name: string; type: string; options: { choices?: string[] }; samples: string[]; blanks: number; empty: boolean }[];
+  preview: string[][];
+  hasHierarchy: boolean;
+  targetColumns?: Column[];
+  mapping?: { index: number; columnId: string | null }[];
+}
+export interface ImportResult {
+  created: number;
+  updated: number;
+  unchanged: number;
+  skipped: number;
+  warnings: { row: number; column: string; message: string }[];
+  warningCount: number;
+}
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -192,6 +215,25 @@ export const api = {
     setTimeout(() => URL.revokeObjectURL(url), 5000);
   },
   deleteAttachment: (id: string, attId: string) => request('DELETE', `${s(id)}/attachments/${attId}`),
+
+  async uploadImport(file: File): Promise<ImportAnalysis> {
+    const headers = { ...(await headerProvider()), 'content-type': 'application/octet-stream' };
+    const res = await fetch(`/api/imports?filename=${encodeURIComponent(file.name)}`, { method: 'POST', headers, body: file });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new ApiError(res.status, data.error ?? res.statusText);
+    return data;
+  },
+  analyzeImport: (token: string, body: { sheet?: string; headerRow?: number; targetSheetId?: string }) => request<ImportAnalysis>('POST', `/api/imports/${token}/analyze`, body),
+  commitImportNew: (token: string, body: unknown) => request<ImportResult & { sheetId: string }>('POST', `/api/imports/${token}/commit-new`, body),
+  commitImportExisting: (token: string, body: unknown) => request<ImportResult>('POST', `/api/imports/${token}/commit-existing`, body),
+  /** Export returns a file or print HTML; downloads are streamed through a blob so auth headers apply. */
+  async exportSheet(id: string, body: Record<string, unknown>): Promise<{ blob: Blob; fileName: string }> {
+    const res = await fetch(`${s(id)}/export`, { method: 'POST', headers: { ...(await headerProvider()), 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    if (!res.ok) throw new ApiError(res.status, ((await res.json().catch(() => ({}))) as { error?: string }).error ?? 'Export failed');
+    const cd = res.headers.get('content-disposition') ?? '';
+    const m = /filename\*=UTF-8''([^;]+)/.exec(cd);
+    return { blob: await res.blob(), fileName: m ? decodeURIComponent(m[1]!) : 'export' };
+  },
 
   shares: (scope: 'sheet' | 'workspace', id: string) => request<Share[]>('GET', `/api/${scope}s/${id}/shares`),
   addShare: (scope: 'sheet' | 'workspace', id: string, body: { email: string; role: Role; expiresInDays: number | null; message?: string }) =>
