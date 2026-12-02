@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { flexRender, getCoreRowModel, useReactTable, type ColumnDef, type ColumnSizingState } from '@tanstack/react-table';
 import type { CellRaw, Column, Row, SortKey } from '@gridworks/shared';
 import { CellEditor, type CommitMove } from './CellEditor';
@@ -43,6 +43,8 @@ interface Props {
   findCurrent: Selection | null;
   /** Incremented to scroll the current find match into view. */
   revealToken: number;
+  /** Resolves conditional + static cell formatting for a row; undefined when the sheet has none. */
+  cellStyles?: (row: Row) => Record<string, CSSProperties> | undefined;
 }
 
 const ROW_H = 32;
@@ -288,6 +290,7 @@ export function Grid(props: Props) {
           const row = tr.original;
           const isParent = props.hasChildren.has(row.id);
           const rowSelected = selected?.rowId === row.id;
+          const formats = props.cellStyles?.(row);
           return (
             <div
               key={row.id}
@@ -339,7 +342,7 @@ export function Grid(props: Props) {
                   <div
                     key={cell.id}
                     className={`grid-td${isSel ? ' active' : ''}${isHit ? ' find-hit' : ''}${isCurrentHit ? ' find-current' : ''}${col.type === 'formula' || hasCellFormula ? ' computed' : ''}${col.type === 'number' || col.type === 'percent' || (col.type === 'formula' && col.options.format !== 'text') ? ' num' : ''}`}
-                    style={{ width: cell.column.getSize() }}
+                    style={{ width: cell.column.getSize(), ...formats?.[col.id] }}
                     onMouseDown={() => {
                       if (!isSel) onSelect({ rowId: row.id, colId: col.id });
                     }}

@@ -7,3 +7,4 @@ export * from './sort.js';
 export * from './find.js';
 export * from './forms.js';
 export * from './automation.js';
+export * from './formatting/index.js';

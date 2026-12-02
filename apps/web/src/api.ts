@@ -4,7 +4,10 @@ import type {
   AutomationDefinition,
   AutomationRule,
   AutomationRun,
+  CellFormatChange,
   CellRaw,
+  CfRule,
+  CfRuleDefinition,
   Column,
   ColumnOptions,
   ColumnType,
@@ -91,6 +94,21 @@ export interface PublicUpdateRequest {
   values: Record<string, CellRaw>;
 }
 
+/** Patch for static formats: a value sets, null clears, omitted leaves the property alone. */
+export interface FormatPatch {
+  background?: string | null;
+  color?: string | null;
+  bold?: boolean | null;
+  italic?: boolean | null;
+  underline?: boolean | null;
+  strikethrough?: boolean | null;
+}
+export interface FormatTarget {
+  rowIds?: string[];
+  columnIds?: string[];
+  cells?: { rowId: string; columnId: string }[];
+}
+
 export const api = {
   forms: (sheetId: string) => request<FormRecord[]>('GET', s(sheetId) + '/forms'),
   saveForm: (sheetId: string, id: string | null, draft: FormDraft) =>
@@ -133,6 +151,12 @@ export const api = {
   updateFilter: (id: string, filterId: string, patch: { name?: string; shared?: boolean; definition?: FilterDefinition }) =>
     request<SavedFilter>('PATCH', `${s(id)}/filters/${filterId}`, patch),
   deleteFilter: (id: string, filterId: string) => request('DELETE', `${s(id)}/filters/${filterId}`),
+
+  addCfRule: (id: string, rule: CfRuleDefinition) => request<{ rule: CfRule; rules: CfRule[] }>('POST', `/cf-rules`, rule),
+  updateCfRule: (id: string, ruleId: string, patch: Partial<CfRuleDefinition>) => request<{ rule: CfRule; rules: CfRule[] }>('PATCH', `/cf-rules/`, patch),
+  deleteCfRule: (id: string, ruleId: string) => request<{ rules: CfRule[] }>('DELETE', `/cf-rules/`),
+  reorderCfRules: (id: string, ruleIds: string[]) => request<{ rules: CfRule[] }>('POST', `/cf-rules/reorder`, { ruleIds }),
+  setFormats: (id: string, target: FormatTarget, style: FormatPatch) => request<{ changes: CellFormatChange[] }>('POST', `/formats`, { ...target, style }),
 
   history: (id: string, rowId: string, columnId?: string) =>
     request<AuditEntry[]>('GET', `${s(id)}/history?rowId=${rowId}${columnId ? `&columnId=${columnId}` : ''}`),
