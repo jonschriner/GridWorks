@@ -141,6 +141,7 @@ export function shareRoutes(app: FastifyInstance, ctx: AppContext) {
           }${b.message ? `\n\n"${String(b.message).slice(0, 1000)}"` : ''}\n\nOpen: ${link}`,
         })
         .catch((e) => req.log.warn({ err: e }, 'invitation email failed'));
+      await ctx.notifications.shared({ kind, id, name: targetName, grantee: email, granter: user, role }).catch((e) => req.log.warn({ err: e }, 'share notification failed'));
       return reply.code(201).send(share);
     });
 

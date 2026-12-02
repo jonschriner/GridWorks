@@ -30,11 +30,19 @@ export interface Config {
     container: string;
   };
   email: {
-    driver: 'console' | 'graph';
+    driver: 'console' | 'graph' | 'smtp';
     graphTenantId?: string;
     graphClientId?: string;
     graphClientSecret?: string;
     graphSender?: string;
+    smtpHost?: string;
+    smtpPort?: number;
+    /** Implicit TLS (port 465); otherwise STARTTLS is negotiated when offered. */
+    smtpSecure?: boolean;
+    smtpUser?: string;
+    smtpPass?: string;
+    smtpFrom?: string;
+    smtpRequireTls?: boolean;
   };
   publicBaseUrl: string;
   updateRequestSecret: string;
@@ -113,11 +121,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       container: env.AZURE_STORAGE_CONTAINER ?? 'attachments',
     },
     email: {
-      driver: env.EMAIL_DRIVER === 'graph' ? 'graph' : 'console',
+      driver: env.EMAIL_DRIVER === 'graph' ? 'graph' : env.EMAIL_DRIVER === 'smtp' ? 'smtp' : 'console',
       graphTenantId: env.GRAPH_TENANT_ID,
       graphClientId: env.GRAPH_CLIENT_ID,
       graphClientSecret: env.GRAPH_CLIENT_SECRET,
       graphSender: env.GRAPH_SENDER,
+      smtpHost: env.SMTP_HOST || undefined,
+      smtpPort: env.SMTP_PORT ? Number(env.SMTP_PORT) : undefined,
+      smtpSecure: env.SMTP_SECURE === 'true',
+      smtpUser: env.SMTP_USER || undefined,
+      smtpPass: env.SMTP_PASS || undefined,
+      smtpFrom: env.SMTP_FROM || undefined,
+      smtpRequireTls: env.SMTP_REQUIRE_TLS === 'true',
     },
     publicBaseUrl: (env.PUBLIC_BASE_URL ?? `http://localhost:${env.WEB_PORT ?? 5173}`).replace(/\/$/, ''),
     updateRequestSecret: secret || 'dev-only-insecure-update-request-secret-change-me',

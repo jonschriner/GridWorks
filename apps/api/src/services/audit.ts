@@ -22,6 +22,7 @@ export async function writeAudit(q: Queryable, entries: AuditInput[]): Promise<v
       [randomUUID(), e.sheetId, e.rowId ?? null, e.columnId ?? null, e.action, toJson(e.oldValue), toJson(e.newValue), e.userEmail, e.via ?? 'app', now],
     );
   }
+  q.mutations?.emit(entries);
 }
 
 export async function listAudit(

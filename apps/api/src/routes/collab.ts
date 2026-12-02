@@ -55,6 +55,8 @@ export function collabRoutes(app: FastifyInstance, ctx: AppContext) {
     const id = randomUUID();
     const now = nowIso();
     await db.query('INSERT INTO comments (id, sheet_id, row_id, author_email, body, created_at) VALUES ($1, $2, $3, $4, $5, $6)', [id, sheetId, rowId, user.email, text, now]);
+    db.mutations?.emit([{ sheetId, rowId, action: 'comment.add', userEmail: user.email }]);
+    await ctx.notifications.commentAdded({ sheetId, rowId, author: user, text }).catch((e) => req.log.warn({ err: e }, 'mention notifications failed'));
     return reply.code(201).send({ id, rowId, authorEmail: user.email, authorName: user.displayName, body: text, createdAt: now } satisfies Comment);
   });
 
@@ -68,6 +70,7 @@ export function collabRoutes(app: FastifyInstance, ctx: AppContext) {
       throw forbidden('You can only delete your own comments.');
     }
     await db.query('DELETE FROM comments WHERE id = $1', [commentId]);
+    db.mutations?.emit([{ sheetId, rowId: null, action: 'comment.delete', userEmail: user.email }]);
     return reply.code(204).send();
   });
 

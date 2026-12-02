@@ -1,4 +1,5 @@
 import type { Config } from '../config.js';
+import { SmtpEmailSender } from './smtp.js';
 
 export interface EmailMessage {
   to: string;
@@ -69,6 +70,18 @@ export class GraphEmailSender implements EmailSender {
 }
 
 export function createEmailSender(cfg: Config['email'], log?: (m: string) => void): EmailSender {
+  if (cfg.driver === 'smtp') {
+    if (!cfg.smtpHost || !cfg.smtpFrom) throw new Error('EMAIL_DRIVER=smtp requires SMTP_HOST and SMTP_FROM');
+    return new SmtpEmailSender({
+      host: cfg.smtpHost,
+      port: cfg.smtpPort ?? (cfg.smtpSecure ? 465 : 587),
+      secure: cfg.smtpSecure ?? false,
+      user: cfg.smtpUser,
+      pass: cfg.smtpPass,
+      from: cfg.smtpFrom,
+      requireTls: cfg.smtpRequireTls,
+    });
+  }
   if (cfg.driver === 'graph') {
     const { graphTenantId, graphClientId, graphClientSecret, graphSender } = cfg;
     if (!graphTenantId || !graphClientId || !graphClientSecret || !graphSender) {

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { Me } from '@gridworks/shared';
 import { api, setAuthHeaderProvider } from './api';
 import { createAuthClient, type AuthClient } from './auth';
+import { NotificationBell } from './components/NotificationBell';
 import { UserSwitcher } from './components/UserSwitcher';
 import { loadRuntimeConfig, PRODUCT_NAME, type RuntimeConfig } from './config';
 import { FormPage } from './pages/FormPage';
@@ -68,6 +69,7 @@ function AuthedApp({ path }: { path: string }) {
             }}
           />
         )}
+        {me && <NotificationBell user={me.email} />}
         {me && (
           <span className="me" title={me.email}>
             {me.displayName} <span className={`tag ${me.userType}`}>{me.userType === 'external' ? 'External' : 'HDR'}</span>

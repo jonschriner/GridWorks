@@ -61,6 +61,10 @@ interface Props {
   onFillDrag?: (source: CellRange, target: CellRange, dir: FillDir) => void;
   onUndo?: () => void;
   onRedo?: () => void;
+  /** Cells other collaborators have selected, keyed `rowId:columnId`. */
+  presenceMarks?: ReadonlyMap<string, { color: string; label: string }>;
+  /** Cells just changed by another collaborator, keyed `rowId:columnId` (briefly highlighted). */
+  flashCells?: ReadonlySet<string>;
 }
 
 const ROW_H = 32;
@@ -571,11 +575,14 @@ export function Grid(props: Props) {
                 const hasCellFormula = typeof raw === 'string' && raw.startsWith('=');
                 const isHit = props.findHits.get(row.id)?.has(col.id) ?? false;
                 const isCurrentHit = props.findCurrent?.rowId === row.id && props.findCurrent.colId === col.id;
+                const mark = props.presenceMarks?.get(`${row.id}:${col.id}`);
+                const flashed = props.flashCells?.has(`${row.id}:${col.id}`);
                 return (
                   <div
                     key={cell.id}
-                    className={`grid-td${isSel ? ' active' : ''}${inSel ? ' in-range' : ''}${inFill ? ' in-fill' : ''}${fl !== undefined ? ' frozen' : ''}${col.id === lastFrozenId ? ' frozen-last' : ''}${isHit ? ' find-hit' : ''}${isCurrentHit ? ' find-current' : ''}${col.type === 'formula' || hasCellFormula ? ' computed' : ''}${col.type === 'number' || col.type === 'percent' || (col.type === 'formula' && col.options.format !== 'text') ? ' num' : ''}`}
-                    style={{ width: cell.column.getSize(), ...formats?.[col.id], ...(fl !== undefined ? { left: fl } : null) }}
+                    className={`grid-td${isSel ? ' active' : ''}${inSel ? ' in-range' : ''}${inFill ? ' in-fill' : ''}${fl !== undefined ? ' frozen' : ''}${col.id === lastFrozenId ? ' frozen-last' : ''}${isHit ? ' find-hit' : ''}${isCurrentHit ? ' find-current' : ''}${flashed ? ' remote-flash' : ''}${mark ? ' remote-sel' : ''}${col.type === 'formula' || hasCellFormula ? ' computed' : ''}${col.type === 'number' || col.type === 'percent' || (col.type === 'formula' && col.options.format !== 'text') ? ' num' : ''}`}
+                    style={{ width: cell.column.getSize(), ...formats?.[col.id], ...(fl !== undefined ? { left: fl } : null), ...(mark ? ({ '--remote-color': mark.color } as CSSProperties) : null) }}
+                    title={mark ? `${mark.label} is here` : undefined}
                     onMouseDown={(e) => {
                       if (e.button !== 0 || isEditing) return;
                       const target = { rowId: row.id, colId: col.id };

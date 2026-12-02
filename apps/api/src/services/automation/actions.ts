@@ -29,6 +29,7 @@ import { requireSheet, type Access, type SheetRecord } from '../access.js';
 import { writeAudit } from '../audit.js';
 import { nowIso, touchSheet, updateCells } from '../cells.js';
 import { loadColumns, loadRawRows, normalizeCell } from '../sheetData.js';
+import type { NotificationService } from '../notifications.js';
 import { createUpdateRequest } from '../updateRequests.js';
 
 /** A row-level event that may trigger rules; `actor` is whoever (or whatever rule owner) caused it. */
@@ -43,6 +44,7 @@ export interface RowEvent {
 export interface ActionEnv {
   db: Db;
   email: EmailSender;
+  notifier?: NotificationService;
   cfg: Config;
   /** Instant of the run (ms), from the engine's injectable clock. */
   now: number;
@@ -100,6 +102,7 @@ async function notify(a: Extract<AutomationAction, { type: 'notify' }>, env: Act
   lines.push('', `Open the sheet: ${vars.link}`);
   const text = lines.join('\n');
   for (const address of to) await env.email.send({ to: address, subject, text });
+  await env.notifier?.automationAlert({ sheetId: env.sheet.id, rowId: env.rowId, owner: env.owner.email, recipients: to, subject, text }).catch(() => undefined);
   return { message: `Sent to ${to.length} recipient${to.length === 1 ? '' : 's'}.`, events: [] };
 }
 

@@ -128,6 +128,7 @@ export function sheetRoutes(app: FastifyInstance, ctx: AppContext) {
     if (b.name !== undefined) {
       await requireSheet(db, user, sheetId, 'renameSheet');
       await db.query('UPDATE sheets SET name = $2, updated_at = $3 WHERE id = $1', [sheetId, requireString(b.name, 'name', 200), nowIso()]);
+      db.mutations?.emit([{ sheetId, action: 'sheet.rename', userEmail: user.email }]);
     }
     if (b.settings !== undefined) {
       const { sheet } = await requireSheet(db, user, sheetId, 'editCells');
@@ -136,6 +137,7 @@ export function sheetRoutes(app: FastifyInstance, ctx: AppContext) {
       if (invalid) throw badRequest(invalid);
       const merged: SheetSettings = { ...sheet.settings, ...incoming };
       await db.query('UPDATE sheets SET settings = $2::jsonb WHERE id = $1', [sheetId, toJson(merged)]);
+      db.mutations?.emit([{ sheetId, action: 'sheet.settings', userEmail: user.email }]);
     }
     const { sheet } = await requireSheet(db, user, sheetId, 'view');
     return sheet;
@@ -595,6 +597,7 @@ export function sheetRoutes(app: FastifyInstance, ctx: AppContext) {
       toJson(value),
       (existing.at(-1)?.position ?? 0) + 1024,
     ]);
+    db.mutations?.emit([{ sheetId, columnId: id, action: 'summary.create', userEmail: user.email }]);
     return reply.code(201).send(await loadSummaryFields(db, sheetId));
   });
 
@@ -614,6 +617,8 @@ export function sheetRoutes(app: FastifyInstance, ctx: AppContext) {
     await db.query('UPDATE summary_fields SET name = $2, type = $3, options = $4::jsonb, value = $5::jsonb WHERE id = $1', [fieldId, name, type, toJson(options), toJson(value)]);
     if (b.value !== undefined && value !== field.value) {
       await writeAudit(db, [{ sheetId, columnId: fieldId, action: 'summary.update', oldValue: field.value, newValue: value, userEmail: user.email }]);
+    } else if (structural) {
+      db.mutations?.emit([{ sheetId, columnId: fieldId, action: 'summary.define', userEmail: user.email }]);
     }
     return loadSummaryFields(db, sheetId);
   });
@@ -623,6 +628,7 @@ export function sheetRoutes(app: FastifyInstance, ctx: AppContext) {
     const { sheetId, fieldId } = params<SheetParams & { fieldId: string }>(req);
     await requireSheet(db, user, sheetId, 'editSummaryDefinitions');
     await db.query('DELETE FROM summary_fields WHERE id = $1 AND sheet_id = $2', [fieldId, sheetId]);
+    db.mutations?.emit([{ sheetId, columnId: fieldId, action: 'summary.delete', userEmail: user.email }]);
     return loadSummaryFields(db, sheetId);
   });
 

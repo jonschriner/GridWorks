@@ -19,7 +19,8 @@ import type {
   FormSubmission,
   PublicForm,
   Me,
-  Role,
+  NotificationList,
+  NotificationPreference,  Role,
   Row,
   SavedFilter,
   Share,
@@ -45,7 +46,23 @@ export function setAuthHeaderProvider(fn: () => Promise<Record<string, string>>)
   headerProvider = fn;
 }
 
+/** Counts this client's own writes so live refreshes never overwrite or race an in-flight save. */
+export const writeActivity = { inFlight: 0, started: 0 };
+
 async function request<T>(method: string, path: string, body?: unknown, opts: { auth?: boolean; headers?: Record<string, string> } = {}): Promise<T> {
+  const isWrite = method !== 'GET';
+  if (isWrite) {
+    writeActivity.inFlight++;
+    writeActivity.started++;
+  }
+  try {
+    return await requestInner<T>(method, path, body, opts);
+  } finally {
+    if (isWrite) writeActivity.inFlight--;
+  }
+}
+
+async function requestInner<T>(method: string, path: string, body?: unknown, opts: { auth?: boolean; headers?: Record<string, string> } = {}): Promise<T> {
   const headers: Record<string, string> = { ...(opts.headers ?? (opts.auth === false ? {} : await headerProvider())) };
   const init: RequestInit = { method, headers };
   if (body !== undefined) {
@@ -220,4 +237,16 @@ export const api = {
     request<AutomationRule>('PATCH', `${s(id)}/automations/${ruleId}`, patch),
   deleteAutomation: (id: string, ruleId: string) => request('DELETE', `${s(id)}/automations/${ruleId}`),
   automationRuns: (id: string, ruleId: string) => request<AutomationRun[]>('GET', `${s(id)}/automations/${ruleId}/runs`),
+
+  setPresence: (id: string, connectionId: string, cell: { rowId: string; columnId: string } | null) => request<void>('POST', `${s(id)}/presence`, { connectionId, cell }),
+  notifications: (opts: { unread?: boolean; limit?: number } = {}) =>
+    request<NotificationList>('GET', `/api/notifications?limit=${opts.limit ?? 50}${opts.unread ? '&unread=true' : ''}`),
+  markNotificationRead: (id: string) => request<{ unread: number }>('POST', `/api/notifications/${encodeURIComponent(id)}/read`),
+  markAllNotificationsRead: () => request<{ unread: number }>('POST', '/api/notifications/read-all'),
+  notificationPreferences: () => request<NotificationPreference[]>('GET', '/api/notifications/preferences'),
+  setNotificationPreferences: (preferences: { type: string; inApp?: boolean; email?: boolean }[]) =>
+    request<NotificationPreference[]>('PUT', '/api/notifications/preferences', { preferences }),
 };
+
+/** Auth headers for streaming endpoints (fetch-based SSE cannot use EventSource, which cannot send them). */
+export const streamHeaders = () => headerProvider();
