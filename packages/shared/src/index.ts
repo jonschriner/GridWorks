@@ -22,3 +22,4 @@ export * from './reports.js';
 export * from './dashboard.js';
 export * from './views.js';
 export * from './schedule/index.js';
+export * from './admin.js';

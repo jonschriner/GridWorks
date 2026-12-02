@@ -19,6 +19,8 @@ import { xrefRoutes } from './routes/xrefs.js';
 import { reportRoutes } from './routes/reports.js';
 import { dashboardRoutes } from './routes/dashboards.js';
 import { assetShareRoutes } from './routes/assetShares.js';
+import { adminRoutes } from './routes/admin.js';
+import { identify } from './services/adminIdentity.js';
 import { staticHandler } from './static.js';
 
 const PUBLIC_PREFIXES = ['/api/health', '/api/config', '/api/public/', '/api/dev/users'];
@@ -44,7 +46,7 @@ export async function buildApp(ctx: AppContext, opts: BuildOptions = {}): Promis
     const path = (req.url ?? '').split('?')[0];
     if (!path.startsWith('/api/')) return;
     if (PUBLIC_PREFIXES.some((p) => path === p || path.startsWith(p))) return;
-    req.user = await ctx.auth.authenticate(req.headers);
+    req.user = await identify(ctx, await ctx.auth.authenticate(req.headers));
   });
 
   app.addHook('onSend', async (_req, reply, payload) => {
@@ -83,6 +85,7 @@ export async function buildApp(ctx: AppContext, opts: BuildOptions = {}): Promis
   reportRoutes(app, ctx);
   dashboardRoutes(app, ctx);
   assetShareRoutes(app, ctx);
+  adminRoutes(app, ctx);
 
   app.setNotFoundHandler(staticHandler(ctx.cfg.webDistDir));
   return app;

@@ -240,6 +240,22 @@ GET|PUT /api/notifications/preferences            {preferences:[{type,inApp,emai
 
 Errors are JSON `{ "error": "...", "code": "..." }` with 400/401/403/404/409/410.
 
+## Admin Center (`/admin`)
+
+A Smartsheet-style Admin Center for **system administrators** only. A system admin is an *internal* user who is listed in `SYSTEM_ADMINS` or has been granted the flag by another admin (external users can never be admins). Everything lives under `/api/admin/*`; one guard runs before any parameter or body is read and answers every non-admin (editor, external, deactivated) with the same `403 System administrator access is required.` The web UI shows the **Admin** link only to admins, and `/admin` shows an access-denied message to anyone else. Every mutation and every export is written to the org audit log; responses are `cache-control: no-store`.
+
+| Area | What it does |
+| --- | --- |
+| **Users** (`GET/PATCH /users`, `/users/:id/deactivate`, `/reactivate`, `/transfer-ownership`) | Search and filter by internal/external, status, licence (`licensed`, `free_collaborator`, `resource_viewer`; informational, defaults from user type), admin flag; last login (`last_seen_at`, ~1 min granularity). Deactivated users are blocked on their next request. **Transfer ownership** moves all sheets, workspaces, reports and dashboards a user owns to another active internal user (the old owner is removed, or kept as admin) and can be done as part of deactivation, atomically. Guards: no self-deactivation, no deactivating admins, always at least one active admin, config admins cannot be demoted in the UI. |
+| **Sheet access** (`GET /access-report`, `/access-report/export.csv`) | Every sheet, report and dashboard with owner, workspace, last modified, row count and everyone with access (direct or via workspace), flagging external shares, shares expiring within 30 days and active public (unauthenticated) form links. Filter by type, search, user, external, expiring, public form; CSV has one line per asset × person and neutralises spreadsheet formulas. |
+| **Plan usage** (`GET /stats?days=`) | Counts of sheets, workspaces, reports, dashboards, rows, forms, automation rules, users, shares, attachment storage (top sheets) and a daily activity series. |
+| **Policies** (`GET/PUT /policies`, `POST /policies/enforce`) | External sharing on/off, maximum external role (viewer/commenter/editor, never above Editor), maximum access duration, an allow-list of external domains (empty = any), and audit retention. Enforced at share time on sheets, workspaces, reports and dashboards (create *and* raising role / extending expiry) with a clear `403` (`code: org_policy`). Editing a policy does not touch existing access; *Preview* / *Apply to existing shares* (`enforce`, dry-run by default) revokes or downgrades shares that violate it. |
+| **Audit log** (`GET /audit`, `/audit/export.csv`, `POST /audit/purge`) | Sheet activity and admin actions in one filterable list (date, user, action prefix, target, text, source) with CSV export (capped at 50,000 rows). Retention (30–3650 days) is applied by a daily job and by *Purge expired* (dry-run first). |
+
+Admin data lives in migration `010_admin.sql` (`users` admin/licence/deactivation columns, `org_settings`, `org_audit_log`).
+
+**Admin Center limitations:** licence type is a label, not enforced; a policy's maximum duration is not applied retroactively to existing shares; public forms have no org-level policy (they appear in the report so they can be reviewed); the access report is computed in memory (fine for thousands of assets, not millions); the dev default makes `jon.developer@hdrinc.com` an admin — set `SYSTEM_ADMINS` explicitly in production.
+
 ---
 
 ## Web app
@@ -298,6 +314,7 @@ See `.env.example` for every variable. The important ones:
 | `PGLITE_DATA_DIR` | memory (`npm run dev`: `./data/pglite`) | Where PGlite persists data. |
 | `AUTH_MODE` | `dev` | `dev` or `oidc`. **Never run `dev` on a reachable host.** With `NODE_ENV=production`, dev auth refuses to start unless `ALLOW_DEV_AUTH=true`. |
 | `INTERNAL_DOMAINS` | `hdrinc.com` | Comma-separated internal domains. |
+| `SYSTEM_ADMINS` | dev: `jon.developer@hdrinc.com`; oidc: *(none)* | Comma-separated emails that are always system administrators (Admin Center). More can be granted in the UI. |
 | `OIDC_WORKFORCE_*`, `OIDC_EXTERNAL_*` | – | Issuer, audience, optional JWKS URI, and the SPA client id / authority / scopes. |
 | `UPDATE_REQUEST_SECRET` | dev placeholder | HMAC key for update-request links. Required (≥ 32 chars) in oidc mode. |
 | `STORAGE_DRIVER` | `local` | `local` (`STORAGE_LOCAL_DIR`) or `azure` (`AZURE_STORAGE_ACCOUNT_URL` + managed identity, or a connection string). |

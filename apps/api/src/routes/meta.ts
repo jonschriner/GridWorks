@@ -26,6 +26,6 @@ export function metaRoutes(app: FastifyInstance, ctx: AppContext) {
 
   app.get('/api/me', async (req) => {
     const u = currentUser(req);
-    return { email: u.email, displayName: u.displayName, userType: u.userType };
+    return { email: u.email, displayName: u.displayName, userType: u.userType, isSystemAdmin: u.isSystemAdmin === true };
   });
 }

@@ -6,6 +6,7 @@ import type { AppContext } from '../context.js';
 import { iso, isoOrNull, type Queryable } from '../db/index.js';
 import { badRequest, forbidden, HttpError, notFound } from '../errors.js';
 import { requireAsset, type AssetType } from '../services/assets.js';
+import { defaultExternalInviteDays, enforceExternalPolicy, enforceExternalPolicyOnChange } from '../services/sharePolicy.js';
 import { addDays, body, currentUser, nowIso } from './util.js';
 
 function mapShare(r: Record<string, unknown>, assetId: string, inherited: boolean): Share {
@@ -67,8 +68,9 @@ export function assetShareRoutes(app: FastifyInstance, ctx: AppContext) {
       const gType = await granteeType(db, email, cfg.internalDomains);
       const role = b.role as Role;
       if (b.expiresInDays === null && gType === 'external') throw badRequest('Invitations for external collaborators must expire.');
-      const expiresInDays = b.expiresInDays === null ? null : (b.expiresInDays ?? DEFAULT_INVITE_EXPIRY_DAYS);
+      const expiresInDays = b.expiresInDays === null ? null : (b.expiresInDays ?? (gType === 'external' ? await defaultExternalInviteDays(db) : DEFAULT_INVITE_EXPIRY_DAYS));
       enforce(checkGrant({ granterRole: access.role, granterType: access.userType, granteeEmail: email, granteeType: gType, role, expiresInDays }));
+      await enforceExternalPolicy(db, { email, granteeType: gType, role, expiresInDays });
 
       const share = await db.tx(async (q) => {
         const existing = await q.query<Record<string, unknown>>(`SELECT * FROM asset_shares WHERE asset_type = $1 AND asset_id = $2 AND email = $3 AND revoked_at IS NULL`, [type, asset.id, email]);
@@ -109,6 +111,7 @@ export function assetShareRoutes(app: FastifyInstance, ctx: AppContext) {
         enforce(checkGrant({ granterRole: myRole as Role, granterType: userType, granteeEmail: current.email, granteeType: current.userType, role, expiresInDays: b.expiresInDays ?? undefined }));
         if (current.role === 'owner' && role !== 'owner' && (await ownerCount(q, type, asset.id)) <= 1) throw badRequest('Cannot change the last owner.');
         const expiresAt = b.expiresInDays === undefined ? current.expiresAt : b.expiresInDays === null ? null : addDays(b.expiresInDays);
+        await enforceExternalPolicyOnChange(q, { email: current.email, granteeType: current.userType, role, expiresInDays: b.expiresInDays }, current, expiresAt);
         await q.query('UPDATE asset_shares SET role = $2, expires_at = $3 WHERE id = $1', [shareId, role, expiresAt]);
         return mapShare((await q.query<Record<string, unknown>>('SELECT * FROM asset_shares WHERE id = $1', [shareId]))[0], id, false);
       });

@@ -9,6 +9,7 @@ import { FormPage } from './pages/FormPage';
 import { AssetList } from './pages/AssetList';
 import { DashboardPage } from './pages/DashboardPage';
 import { Home } from './pages/Home';
+import { AdminPage } from './pages/admin/AdminPage';
 import { ReportBuilder } from './pages/ReportBuilder';
 import { ReportPage } from './pages/ReportPage';
 import { SheetPage } from './pages/SheetPage';
@@ -69,6 +70,7 @@ function AuthedApp({ path }: { path: string }) {
           <Link to="/">Sheets</Link>
           <Link to="/reports">Reports</Link>
           <Link to="/dashboards">Dashboards</Link>
+          {me?.isSystemAdmin && <Link to="/admin">Admin</Link>}
         </nav>
         <span className="spacer" />
         {auth.mode === 'dev' && devUser && (
@@ -109,6 +111,8 @@ function AuthedApp({ path }: { path: string }) {
           </div>
         ) : !me ? (
           <div className="loading">Signing in…</div>
+        ) : /^\/admin(\/|$)/.test(path) ? (
+          <AdminPage me={me} path={path} />
         ) : sheetId ? (
           <SheetPage key={sheetId} sheetId={sheetId} me={me} internalDomains={cfg.internalDomains} />
         ) : path === '/reports' ? (

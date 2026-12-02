@@ -6,6 +6,7 @@ import type { AppContext } from '../context.js';
 import type { Queryable } from '../db/index.js';
 import { badRequest, forbidden, HttpError, notFound } from '../errors.js';
 import { requireSheet } from '../services/access.js';
+import { identify } from '../services/adminIdentity.js';
 import { writeAudit } from '../services/audit.js';
 import { asObject, FORM_BODY_LIMIT, FORM_SUBMITTER, parseFormDraft, publicForm, validateSubmission } from '../services/forms.js';
 import { loadColumns } from '../services/sheetData.js';
@@ -139,7 +140,7 @@ export function formRoutes(app: FastifyInstance, ctx: AppContext, options: FormR
   }
   async function submitter(req: FastifyRequest, f: DbForm) {
     if (f.settings.access === 'public') return null;
-    const user = await ctx.auth.authenticate(req.headers);
+    const user = await identify(ctx, await ctx.auth.authenticate(req.headers));
     if (user.userType !== 'internal') throw forbidden('This form requires HDR staff sign-in.');
     return user;
   }

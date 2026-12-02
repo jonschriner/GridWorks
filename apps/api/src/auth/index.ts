@@ -11,6 +11,8 @@ export interface AuthUser {
   displayName: string;
   userType: UserType;
   issuer: IssuerKind;
+  /** Resolved per request by services/adminIdentity (never cached with the user). */
+  isSystemAdmin?: boolean;
 }
 
 export const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
