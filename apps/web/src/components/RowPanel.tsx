@@ -67,7 +67,7 @@ function Comments({ sheetId, row, canComment, me, isAdmin, onChanged }: Props) {
   const load = () => api.comments(sheetId, row.id).then(setItems, (e) => setError(e.message));
   useEffect(() => {
     load();
-  }, [row.id]);
+  }, [row.id, row.commentCount]);
   const post = async () => {
     try {
       await api.addComment(sheetId, row.id, text);
@@ -109,7 +109,7 @@ function Comments({ sheetId, row, canComment, me, isAdmin, onChanged }: Props) {
       <ErrorNote error={error} />
       {canComment ? (
         <div className="compose">
-          <textarea rows={3} placeholder="Add a comment…" value={text} onChange={(e) => setText(e.target.value)} />
+          <textarea rows={3} placeholder="Add a comment… (mention someone with @name@company.com)" value={text} onChange={(e) => setText(e.target.value)} />
           <button className="primary" disabled={!text.trim()} onClick={post}>
             Comment
           </button>

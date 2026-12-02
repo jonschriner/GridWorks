@@ -228,6 +228,11 @@ POST   /api/sheets/:id/rows/:rowId/update-requests   GET /api/sheets/:id/update-
 GET|POST /api/sheets/:id/automations          GET|PATCH|DELETE …/automations/:ruleId  (editors+, audited)
 POST   /api/sheets/:id/automations/:ruleId/(enable|disable)   GET …/:ruleId/runs
 GET|POST /api/public/update-requests/:token      (no sign-in; token is the credential)
+GET    /api/sheets/:id/events                     SSE live changes + presence (any role on the sheet)
+POST   /api/sheets/:id/presence {connectionId, cell|null}
+GET    /api/notifications?limit=&unread=true      POST /api/notifications/read-all   POST …/:id/read
+GET    /api/notifications/stream                  SSE: your notifications and unread count
+GET|PUT /api/notifications/preferences            {preferences:[{type,inApp,email}]}
 ```
 
 Errors are JSON `{ "error": "...", "code": "..." }` with 400/401/403/404/409/410.
@@ -293,7 +298,7 @@ See `.env.example` for every variable. The important ones:
 | `OIDC_WORKFORCE_*`, `OIDC_EXTERNAL_*` | – | Issuer, audience, optional JWKS URI, and the SPA client id / authority / scopes. |
 | `UPDATE_REQUEST_SECRET` | dev placeholder | HMAC key for update-request links. Required (≥ 32 chars) in oidc mode. |
 | `STORAGE_DRIVER` | `local` | `local` (`STORAGE_LOCAL_DIR`) or `azure` (`AZURE_STORAGE_ACCOUNT_URL` + managed identity, or a connection string). |
-| `EMAIL_DRIVER` | `console` | `console` logs emails and links; `graph` uses Microsoft Graph `sendMail` (app-only). |
+| `EMAIL_DRIVER` | `console` | `console` logs emails and links; `graph` uses Microsoft Graph `sendMail` (app-only); `smtp` uses `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`, `SMTP_REQUIRE_TLS`. |
 | `PUBLIC_BASE_URL` | `http://localhost:5173` | Base URL used in emailed links. |
 | `SEED_ON_EMPTY` | `true` in dev mode | Seed demo data into an empty DB at startup. |
 | `AUTOMATION_TIMEZONE` | `UTC` | Time zone in which date-based triggers read their time of day. |
@@ -320,6 +325,19 @@ Endpoints: `POST /api/imports?filename=` (octet-stream) → analysis + token; `P
 **Bulk performance.** Profiling `/cells/bulk` showed the time was N+1 statements (one insert per row, one audit insert per row and per cell). Row inserts, placement updates, cell updates and audit writes are now multi-row statements (`jsonb_to_recordset`, 500 rows per statement): 5,000 new rows through `/cells/bulk` take ~4 s (previously ~20 s extrapolated from 1,000 rows = 4.3 s); a 6,000-row import takes ~0.5 s.
 
 Gaps: automations are not triggered by imported rows; xlsx import loads the workbook in memory (bounded by the limits above); time-of-day in dates is dropped; the upload store is per process (use sticky sessions with several instances); export ignores the on-screen sort order and cross-sheet/report data.
+## Real-time collaboration and notifications
+
+**Live sheets.** Opening a sheet connects to `GET /api/sheets/:id/events` (Server-Sent Events over `fetch`, so the same `x-dev-user` / Bearer headers apply). The stream is permission-checked on connect, re-checked every 60 s and immediately after any share change; a revoked viewer receives `revoked` and is disconnected. Events say *what* changed (action, row, column, actor), never *values*: clients refetch the sheet with their own permissions, so formulas, hidden data and locked rows stay correct and nothing leaks across sheets.
+
+- **Mutation layer hook:** every write goes through `writeAudit`, which now also emits on a per-database `MutationBus` (`db/index.ts`); the few un-audited writes (rename, settings, summary fields, comments) emit explicitly. Single edits, bulk cells, automations, forms and update requests therefore all broadcast. Bursts on one sheet are coalesced (40 ms).
+- **No clobbering:** the grid editor keeps its own text; the server merges per cell; refreshes are deferred while this client has a save in flight and discarded if a save started during the fetch. Remotely changed cells flash.
+- **Presence:** avatars for other viewers next to the sheet title and coloured outlines on the cells they have selected (`POST …/presence`, throttled).
+- **Resilience:** the client reconnects with exponential backoff + jitter and fully resyncs on every reconnect; failed refreshes retry with backoff.
+- **Pub/sub:** `services/realtime.ts` defines a `PubSub` interface with an in-memory implementation. A multi-instance deployment needs a shared implementation (Postgres `LISTEN/NOTIFY` or Redis); until then run a single API process.
+
+**Notifications.** The bell in the header shows an unread count, the list, *mark read / all read* and per-type preferences (in-app and email). Types: `@name@company.com` mentions in comments, contact-cell assignment, completed update requests, shares, and automation alerts/failures. A notification is only created or listed for someone who can still open the sheet. Email goes through the `EmailSender` interface (`console`, `graph` or `smtp`); shares and automation alerts already send their own email, so those types are in-app only. Code: `services/notifications.ts`, `routes/notifications.ts`, migration `006_notifications.sql`.
+
+Limits: events are emitted just before the surrounding transaction commits (the short coalescing window and a re-verify step for assignments absorb this); two tabs of the same user do not sync with each other (a user's own events are skipped); the built-in SMTP client sends one message per connection and never sends credentials over plaintext.
 
 ---
 

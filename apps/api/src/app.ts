@@ -7,6 +7,8 @@ import { formRoutes, type FormRouteOptions } from './routes/forms.js';
 import { formattingRoutes } from './routes/formatting.js';
 import { importExportRoutes } from './routes/importExport.js';
 import { metaRoutes } from './routes/meta.js';
+import { notificationRoutes } from './routes/notifications.js';
+import { realtimeRoutes } from './routes/realtime.js';
 import { shareRoutes } from './routes/shares.js';
 import { sheetRoutes } from './routes/sheets.js';
 import { updateRequestRoutes } from './routes/updateRequests.js';
@@ -71,6 +73,8 @@ export async function buildApp(ctx: AppContext, opts: BuildOptions = {}): Promis
   automationRoutes(app, ctx);
   importExportRoutes(app, ctx);
   xrefRoutes(app, ctx);
+  realtimeRoutes(app, ctx);
+  notificationRoutes(app, ctx);
 
   app.setNotFoundHandler(staticHandler(ctx.cfg.webDistDir));
   return app;

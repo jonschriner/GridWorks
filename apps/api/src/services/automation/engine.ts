@@ -14,6 +14,7 @@ import type { AuthUser } from '../../auth/index.js';
 import type { Config } from '../../config.js';
 import type { Db } from '../../db/index.js';
 import type { EmailSender } from '../../email/index.js';
+import type { NotificationService } from '../notifications.js';
 import { effectiveAccess, getSheetRecord, type SheetRecord } from '../access.js';
 import { loadColumns, loadRawRows, loadRows } from '../sheetData.js';
 import { executeAction, type RowEvent } from './actions.js';
@@ -37,6 +38,8 @@ export interface EngineDeps {
   email: EmailSender;
   cfg: Config;
   clock?: () => number;
+  /** Optional in-app notifications (automation alerts and failures). */
+  notifier?: NotificationService;
   log?: (message: string, err?: unknown) => void;
 }
 
@@ -169,6 +172,9 @@ export class AutomationEngine {
         error = errMessage(e);
       }
       await finishRun(db, runId, status, error, results);
+      if (status === 'failed') {
+        await this.deps.notifier?.automationFailed({ sheetId: rule.sheetId, rowId, owner: rule.owner, ruleName: rule.name, error: error ?? 'Unknown error' }).catch(() => undefined);
+      }
       const next: Origin = { depth: origin.depth + 1, chain: [...origin.chain, rule.id] };
       for (const ev of followUps) await this.dispatch(ev, next);
     } catch (e) {
@@ -196,7 +202,7 @@ export class AutomationEngine {
         continue;
       }
       try {
-        const out = await executeAction(action, { db, email: this.deps.email, cfg: this.deps.cfg, now: this.clock(), sheet, rowId, values, columns, owner, ownerRole: access.role, actor }, tz);
+        const out = await executeAction(action, { db, email: this.deps.email, notifier: this.deps.notifier, cfg: this.deps.cfg, now: this.clock(), sheet, rowId, values, columns, owner, ownerRole: access.role, actor }, tz);
         results.push({ type: action.type, ok: true, message: out.message });
         followUps.push(...out.events);
         gone = out.rowGone === true;

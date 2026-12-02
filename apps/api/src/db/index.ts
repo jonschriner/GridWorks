@@ -1,6 +1,38 @@
+/** A write the application performed (mirrors audit entries plus comments etc.). Fired before the surrounding transaction commits. */
+export interface MutationEvent {
+  sheetId: string;
+  rowId?: string | null;
+  columnId?: string | null;
+  action: string;
+  userEmail: string;
+  via?: string;
+  oldValue?: unknown;
+  newValue?: unknown;
+}
+
+/** Per-database fan-out of writes; real-time push and notifications subscribe to it. */
+export class MutationBus {
+  private readonly listeners = new Set<(events: MutationEvent[]) => void>();
+  subscribe(fn: (events: MutationEvent[]) => void): () => void {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+  emit(events: MutationEvent[]): void {
+    if (!events.length) return;
+    for (const fn of this.listeners) {
+      try {
+        fn(events);
+      } catch {
+        // a faulty subscriber must never break a write
+      }
+    }
+  }
+}
+
 export interface Queryable {
   query<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]>;
   exec(sql: string): Promise<void>;
+  readonly mutations?: MutationBus;
 }
 
 export interface Db extends Queryable {
@@ -24,7 +56,9 @@ async function createPglite(dataDir?: string): Promise<Db> {
   const { PGlite } = await import('@electric-sql/pglite');
   const pg = dataDir && dataDir !== 'memory://' ? new PGlite(dataDir) : new PGlite();
   await pg.waitReady;
+  const mutations = new MutationBus();
   const wrap = (q: { query: (s: string, p?: unknown[]) => Promise<{ rows: unknown[] }>; exec: (s: string) => Promise<unknown> }): Queryable => ({
+    mutations,
     async query<T>(sql: string, params: unknown[] = []) {
       return (await q.query(sql, params)).rows as T[];
     },
@@ -51,7 +85,9 @@ async function createPostgres(connectionString: string, ssl: boolean): Promise<D
   const mod = (await import('pg')) as unknown as { Pool?: PoolCtor; default?: { Pool: PoolCtor } };
   const pgMod = { Pool: (mod.default?.Pool ?? mod.Pool) as PoolCtor };
   const pool = new pgMod.Pool({ connectionString, ssl: ssl ? { rejectUnauthorized: true } : undefined, max: 10 });
+  const mutations = new MutationBus();
   const wrap = (c: { query: (s: string, p?: unknown[]) => Promise<{ rows: unknown[] }> }): Queryable => ({
+    mutations,
     async query<T>(sql: string, params: unknown[] = []) {
       return (await c.query(sql, params)).rows as T[];
     },

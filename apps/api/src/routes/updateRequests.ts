@@ -162,6 +162,7 @@ export function updateRequestRoutes(app: FastifyInstance, ctx: AppContext) {
       throw e;
     }
     await ctx.automations.dispatch({ sheetId: ur.sheetId, rowId: ur.rowId, kind: 'changed', changes, actor: ur.recipientEmail });
+    await ctx.notifications.updateRequestCompleted({ sheetId: ur.sheetId, rowId: ur.rowId, requester: ur.createdBy, respondent: ur.recipientEmail, changed: changes.length }).catch((e) => req.log.warn({ err: e }, 'update request notification failed'));
     return { ok: true, changed: changes.length };
   });
 }

@@ -64,6 +64,8 @@ import { ConditionalFormattingDialog } from '../components/ConditionalFormatting
 import { ExportMenu } from '../components/ExportMenu';
 import { ImportDialog } from '../components/ImportDialog';
 import { FormatToolbar, type FormatScope } from '../components/FormatToolbar';
+import { PresenceBar } from '../components/PresenceBar';
+import { useSheetRealtime } from '../realtime/useSheetRealtime';
 import { GanttView } from '../components/GanttView';
 import { Grid, type RowCommand, type Selection } from '../components/Grid';
 import { RowPanel } from '../components/RowPanel';
@@ -166,6 +168,36 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
     touchHistory();
     load();
   }, [load, me.email]);
+  const live = useSheetRealtime({
+    sheetId,
+    me: me.email,
+    refresh: async (stillValid) => {
+      const next = await api.sheet(sheetId);
+      if (stillValid()) setData(next);
+    },
+  });
+  useEffect(() => {
+    live.setMyCell(selected ? { rowId: selected.rowId, columnId: selected.colId } : null);
+  }, [selected?.rowId, selected?.colId]);
+  // Notification links look like /sheets/<id>?row=<rowId>
+  const hasData = data !== null;
+  useEffect(() => {
+    const open = () => {
+      const id = new URLSearchParams(window.location.search).get('row');
+      if (id) {
+        setPanelRowId(id);
+        setPanel('row');
+      }
+    };
+    if (hasData) open();
+    window.addEventListener('popstate', open);
+    return () => window.removeEventListener('popstate', open);
+  }, [hasData]);
+  const presenceMarks = useMemo(() => {
+    const m = new Map<string, { color: string; label: string }>();
+    for (const u of live.others) if (u.cell) m.set(`${u.cell.rowId}:${u.cell.columnId}`, { color: u.color, label: u.displayName || u.email });
+    return m;
+  }, [live.others]);
   useEffect(() => localStorage.setItem(`gridworks.view.${sheetId}`, view), [view, sheetId]);
   useEffect(() => {
     setActiveFilterState(readStored(filterStorageKey, parseActiveFilter));
@@ -617,6 +649,7 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
           {data.sheet.name}
         </h1>
         <span className={`tag ${userType}`}>{userType === 'external' ? 'External' : 'HDR'}</span>
+        <PresenceBar users={live.others} status={live.status} />
         <span className="tag">{role}</span>
         <span className="spacer" />
         <div className="seg">
@@ -822,6 +855,8 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
               onCommit={commitCell}
               onRowCommand={rowCommand}
               onOpenRow={openRow}
+              presenceMarks={presenceMarks}
+              flashCells={live.flash}
               onColumnMenu={(colId, anchor) => setColMenu({ colId, anchor })}
               onResizeColumn={(colId, width) => {
                 setData((d) => (d ? { ...d, columns: d.columns.map((c) => (c.id === colId ? { ...c, width } : c)) } : d));

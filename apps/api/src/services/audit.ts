@@ -37,6 +37,7 @@ export async function writeAudit(q: Queryable, entries: AuditInput[]): Promise<v
       [toJson(part), now],
     );
   }
+  q.mutations?.emit(entries);
 }
 
 export async function listAudit(

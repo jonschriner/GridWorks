@@ -4,6 +4,8 @@ import type { FileStorage } from './storage/index.js';
 import type { EmailSender } from './email/index.js';
 import type { Authenticator, AuthUser } from './auth/index.js';
 import type { AutomationEngine } from './services/automation/engine.js';
+import type { NotificationService } from './services/notifications.js';
+import type { RealtimeHub } from './services/realtime.js';
 
 export interface AppContext {
   cfg: Config;
@@ -12,6 +14,8 @@ export interface AppContext {
   email: EmailSender;
   auth: Authenticator;
   automations: AutomationEngine;
+  realtime: RealtimeHub;
+  notifications: NotificationService;
 }
 
 declare module 'fastify' {
