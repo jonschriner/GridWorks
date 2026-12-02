@@ -168,4 +168,6 @@ export interface Me {
   email: string;
   displayName: string;
   userType: UserType;
+  /** True for system administrators (Admin Center access). Only used to show navigation; the API enforces it. */
+  isSystemAdmin?: boolean;
 }

@@ -2,15 +2,18 @@ import { buildApp } from './app.js';
 import { createContext } from './bootstrap.js';
 import { loadConfig, loadDotEnv } from './config.js';
 import { startAutomationScheduler } from './services/automation/scheduler.js';
+import { startRetentionJob } from './services/retention.js';
 
 loadDotEnv();
 const cfg = loadConfig();
 const ctx = await createContext(cfg);
 const app = await buildApp(ctx, { logger: { level: cfg.logLevel } });
 const stopScheduler = startAutomationScheduler(ctx.automations, cfg.automations.tickSeconds);
+const stopRetention = startRetentionJob(ctx.db, (m, e) => app.log.error({ err: e }, m));
 
 const close = async () => {
   stopScheduler();
+  stopRetention();
   await app.close();
   await ctx.db.close();
   process.exit(0);

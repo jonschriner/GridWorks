@@ -16,6 +16,7 @@ import { iso, isoOrNull, type Queryable } from '../db/index.js';
 import { badRequest, forbidden, HttpError, notFound } from '../errors.js';
 import { effectiveAccess, getSheetRecord, requireSheet, requireWorkspace } from '../services/access.js';
 import { writeAudit } from '../services/audit.js';
+import { defaultExternalInviteDays, enforceExternalPolicy, enforceExternalPolicyOnChange } from '../services/sharePolicy.js';
 import { addDays, body, currentUser, nowIso } from './util.js';
 
 type Scope = { kind: 'sheet'; sheetId: string; workspaceId: string } | { kind: 'workspace'; workspaceId: string };
@@ -103,9 +104,10 @@ export function shareRoutes(app: FastifyInstance, ctx: AppContext) {
       if (!EMAIL_RE.test(email)) throw badRequest('A valid email is required.');
       const gType = await granteeType(db, email, cfg.internalDomains);
       const role = b.role as Role;
-      const expiresInDays = b.expiresInDays === null && gType === 'internal' ? null : b.expiresInDays ?? DEFAULT_INVITE_EXPIRY_DAYS;
+      const expiresInDays = b.expiresInDays === null && gType === 'internal' ? null : b.expiresInDays ?? (gType === 'external' ? await defaultExternalInviteDays(db) : DEFAULT_INVITE_EXPIRY_DAYS);
       if (b.expiresInDays === null && gType === 'external') throw badRequest('Invitations for external collaborators must expire.');
       enforce(checkGrant({ granterRole: access.role, granterType: access.userType, granteeEmail: email, granteeType: gType, role, expiresInDays }));
+      await enforceExternalPolicy(db, { email, granteeType: gType, role, expiresInDays });
 
       const share = await db.tx(async (q) => {
         const col = kind === 'sheet' ? 'sheet_id' : 'workspace_id';
@@ -162,6 +164,7 @@ export function shareRoutes(app: FastifyInstance, ctx: AppContext) {
         enforce(checkGrant({ granterRole: access.role, granterType: access.userType, granteeEmail: current.email, granteeType: current.userType, role, expiresInDays: expiresInDays ?? undefined }));
         if (current.role === 'owner' && role !== 'owner' && (await ownerCount(q, scope)) <= 1) throw badRequest('Cannot change the last owner.');
         const expiresAt = expiresInDays === undefined ? current.expiresAt : expiresInDays === null ? null : addDays(expiresInDays);
+        await enforceExternalPolicyOnChange(q, { email: current.email, granteeType: current.userType, role, expiresInDays }, current, expiresAt);
         await q.query('UPDATE shares SET role = $2, expires_at = $3 WHERE id = $1', [shareId, role, expiresAt]);
         await writeAudit(q, [{ sheetId: kind === 'sheet' ? id : `workspace:${id}`, action: 'share.update', oldValue: `${current.email}:${current.role}`, newValue: `${current.email}:${role}`, userEmail: user.email }]);
         return mapShare((await q.query<Record<string, unknown>>('SELECT * FROM shares WHERE id = $1', [shareId]))[0]);

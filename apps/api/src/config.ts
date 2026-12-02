@@ -18,6 +18,8 @@ export interface Config {
   host: string;
   authMode: 'dev' | 'oidc';
   internalDomains: string[];
+  /** Emails that are always system administrators (internal users only); more can be granted in the Admin Center. */
+  systemAdmins: string[];
   databaseUrl?: string;
   databaseSsl: boolean;
   pgliteDataDir?: string;
@@ -109,6 +111,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     host: env.HOST ?? '0.0.0.0',
     authMode,
     internalDomains: list(env.INTERNAL_DOMAINS, ['hdrinc.com']),
+    systemAdmins: list(env.SYSTEM_ADMINS, authMode === 'dev' ? ['jon.developer@hdrinc.com'] : []),
     databaseUrl: env.DATABASE_URL || undefined,
     databaseSsl: env.DATABASE_SSL === 'true',
     pgliteDataDir: env.PGLITE_DATA_DIR || undefined,
