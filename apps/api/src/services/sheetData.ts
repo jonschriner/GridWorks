@@ -1,11 +1,15 @@
 import {
+  createEvaluator,
   orderTree,
+  planDeltaColumns,
   validateFormula,
   type CellRaw,
+  type CellValue,
   type Column,
   type ColumnOptions,
   type ColumnType,
   type Row,
+  type RowDelta,
   type SheetPayload,
   type SummaryField,
   type Role,
@@ -87,6 +91,37 @@ export async function loadRows(q: Queryable, sheetId: string, columns?: Column[]
   }));
 }
 
+/**
+ * Values for the rows a cell edit touched, without loading the sheet. Returns null (caller sends every row)
+ * when anything beyond the edited rows could have changed: other rows written in the meantime, schedule or
+ * automation side effects, cell-level formulas, or an edit that reaches formulas reading other rows.
+ */
+export async function loadRowsDelta(
+  q: Queryable,
+  sheetId: string,
+  o: { since: string; editedRowIds: string[]; editedColumnIds: string[] },
+): Promise<RowDelta[] | null> {
+  if (!o.editedRowIds.length) return [];
+  const cols = await loadColumns(q, sheetId);
+  const plan = planDeltaColumns(cols, o.editedColumnIds);
+  if (!plan.ok) return null;
+  const written = await q.query<Record<string, unknown>>(
+    'SELECT id, parent_id, sort_order, cells, locked, updated_at FROM sheet_rows WHERE sheet_id = $1 AND (updated_at >= $2::timestamptz OR id = ANY($3::text[]))',
+    [sheetId, o.since, o.editedRowIds],
+  );
+  const edited = new Set(o.editedRowIds);
+  if (written.length !== edited.size || written.some((r) => !edited.has(r.id as string))) return null;
+  const withFormulas = await q.query(`SELECT 1 FROM sheet_rows WHERE sheet_id = $1 AND cells::text LIKE '%": "=%' LIMIT 1`, [sheetId]);
+  if (withFormulas.length) return null;
+  const rows = written.map((r) => ({ id: r.id as string, parentId: null, cells: json<Record<string, CellRaw>>(r.cells, {}) }));
+  const ev = createEvaluator(cols, rows);
+  return written.map((r, i) => {
+    const values: Record<string, CellValue> = {};
+    for (const id of plan.columnIds) values[id] = ev.value(rows[i].id, id);
+    return { id: rows[i].id, cells: rows[i].cells, values, updatedAt: iso(r.updated_at) };
+  });
+}
+
 export async function loadSummaryFields(q: Queryable, sheetId: string): Promise<SummaryField[]> {
   const rows = await q.query<Record<string, unknown>>('SELECT id, sheet_id, name, type, options, value::text AS value, position FROM summary_fields WHERE sheet_id = $1 ORDER BY position, id', [sheetId]);
   return rows.map((r) => ({
@@ -119,6 +154,7 @@ export function normalizeCell(
   col: Pick<Column, 'name' | 'type' | 'options'>,
   value: unknown,
   columnNames: string[],
+  opts: { lenientChoices?: boolean } = {},
 ): CellRaw {
   if (col.type === 'formula') throw badRequest(`"${col.name}" is a formula column and cannot be edited directly.`);
   if (value === undefined || value === null || value === '') return null;
@@ -153,6 +189,7 @@ export function normalizeCell(
       const choices = col.options.choices ?? [];
       if (choices.length === 0) return s;
       const match = choices.find((c) => c.toLowerCase() === s.toLowerCase());
+      if (!match && opts.lenientChoices) return typeof value === 'number' ? value : s;
       if (!match) throw badRequest(`"${s}" is not an option for "${col.name}". Options: ${choices.join(', ')}.`);
       return match;
     }

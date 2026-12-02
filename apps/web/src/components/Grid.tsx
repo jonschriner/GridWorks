@@ -69,7 +69,7 @@ interface Props {
 
 const ROW_H = 32;
 const OVERSCAN = 12;
-const ROWNUM_W = 64;
+const ROWNUM_W = 84;
 
 const isTextInput = (t: EventTarget | null) => t instanceof HTMLElement && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
 
@@ -367,6 +367,10 @@ export function Grid(props: Props) {
         e.preventDefault();
         return props.onFillKey?.(k === 'd' ? 'down' : 'right');
       }
+      if ((e.key === ']' || e.key === '[') && sel && canEdit && props.canRestructure) {
+        e.preventDefault();
+        return props.onRowCommand(e.key === ']' ? 'indent' : 'outdent', sel.rowId);
+      }
       // Ctrl+C/X/V are handled by the native clipboard events below.
       return;
     }
@@ -386,8 +390,7 @@ export function Grid(props: Props) {
       case 'Tab':
         if (!sel) return;
         e.preventDefault();
-        if (canEdit && props.canRestructure) props.onRowCommand(e.shiftKey ? 'outdent' : 'indent', sel.rowId);
-        return;
+        return move(0, e.shiftKey ? -1 : 1);
       case 'Enter':
       case 'F2':
         if (!sel) return;
@@ -580,7 +583,7 @@ export function Grid(props: Props) {
                 return (
                   <div
                     key={cell.id}
-                    className={`grid-td${isSel ? ' active' : ''}${inSel ? ' in-range' : ''}${inFill ? ' in-fill' : ''}${fl !== undefined ? ' frozen' : ''}${col.id === lastFrozenId ? ' frozen-last' : ''}${isHit ? ' find-hit' : ''}${isCurrentHit ? ' find-current' : ''}${flashed ? ' remote-flash' : ''}${mark ? ' remote-sel' : ''}${col.type === 'formula' || hasCellFormula ? ' computed' : ''}${col.type === 'number' || col.type === 'percent' || (col.type === 'formula' && col.options.format !== 'text') ? ' num' : ''}`}
+                    className={`grid-td${isSel ? ' active' : ''}${inSel ? ' in-range' : ''}${inFill ? ' in-fill' : ''}${fl !== undefined ? ' frozen' : ''}${col.id === lastFrozenId ? ' frozen-last' : ''}${isHit ? ' find-hit' : ''}${isCurrentHit ? ' find-current' : ''}${flashed ? ' remote-flash' : ''}${mark ? ' remote-sel' : ''}${col.type === 'formula' || hasCellFormula ? ' computed' : ''}${col.type === 'number' || col.type === 'percent' || (col.type === 'formula' && (col.options.format ? ['number', 'percent', 'currency'].includes(col.options.format as string) : typeof row.values[col.id] === 'number')) ? ' num' : ''}`}
                     style={{ width: cell.column.getSize(), ...formats?.[col.id], ...(fl !== undefined ? { left: fl } : null), ...(mark ? ({ '--remote-color': mark.color } as CSSProperties) : null) }}
                     title={mark ? `${mark.label} is here` : undefined}
                     onMouseDown={(e) => {

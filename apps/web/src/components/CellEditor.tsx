@@ -76,19 +76,7 @@ export function CellEditor({ column, raw, initialText, contacts, onCommit, onCan
         </select>
       );
     }
-    if (column.type === 'date' && !(initialText && !/^\d/.test(initialText))) {
-      return (
-        <input
-          {...common}
-          ref={(el) => {
-            ref.current = el;
-          }}
-          type="date"
-          value={/^\d{4}-\d{2}-\d{2}$/.test(text) ? text : ''}
-          onChange={(e) => setText(e.target.value)}
-        />
-      );
-    }
+    // Dates are typed as text (3/4/2025, 2025-03-04, Mar 4); the native date input mangles typed-over text.
   }
   const listId = column.type === 'contact' ? `contacts-${column.id}` : undefined;
   return (

@@ -10,6 +10,7 @@ import type {
   CfRuleDefinition,
   Column,
   ColumnOptions,
+  RowDelta,
   ColumnType,
   Comment,
   FilterDefinition,
@@ -162,7 +163,11 @@ export interface FormatPatch {
 export interface BulkCellsBody {
   updates: { rowId: string; cells: Record<string, unknown> }[];
   newRows?: { cells: Record<string, unknown>; position?: string; anchorRowId?: string; anchorIndex?: number }[];
+  /** Undo/redo: restoring a value that predates the column's current choices must not be rejected. */
+  restore?: boolean;
 }
+/** Cell edits answer with just the changed rows when the server can tell; otherwise with every row. */
+export type RowsOrDelta = { rows: Row[]; delta?: undefined } | { delta: RowDelta[]; rows?: undefined };
 export interface FormatTarget {
   rowIds?: string[];
   columnIds?: string[];
@@ -200,10 +205,10 @@ export const api = {
 
   addRow: (id: string, position: string, anchorRowId: string | null, cells: Record<string, unknown> = {}) =>
     request<{ rowId: string; rows: Row[] }>('POST', `${s(id)}/rows`, { position, anchorRowId, cells }),
-  updateRow: (id: string, rowId: string, cells: Record<string, unknown>) => request<{ rows: Row[] }>('PATCH', `${s(id)}/rows/${rowId}`, { cells }),
+  updateRow: (id: string, rowId: string, cells: Record<string, unknown>) => request<RowsOrDelta>('PATCH', `${s(id)}/rows/${rowId}?delta=1`, { cells }),
   deleteRow: (id: string, rowId: string) => request<{ rows: Row[] }>('DELETE', `${s(id)}/rows/${rowId}`),
   deleteRows: (id: string, rowIds: string[]) => request<{ rows: Row[] }>('POST', `${s(id)}/rows/delete`, { rowIds }),
-  bulkCells: (id: string, body: BulkCellsBody) => request<{ rows: Row[]; createdRowIds: string[] }>('POST', `${s(id)}/cells/bulk`, body),
+  bulkCells: (id: string, body: BulkCellsBody) => request<RowsOrDelta & { createdRowIds: string[] }>('POST', `${s(id)}/cells/bulk?delta=1`, body),
   rowOp: (id: string, rowId: string, op: 'indent' | 'outdent' | 'move-up' | 'move-down') => request<{ rows: Row[] }>('POST', `${s(id)}/rows/${rowId}/${op}`, {}),
   moveRow: (id: string, rowId: string, parentId: string | null, index: number) => request<{ rows: Row[] }>('POST', `${s(id)}/rows/${rowId}/move`, { parentId, index }),
   sortRowsPermanently: (id: string, keys: SortKey[]) => request<{ rows: Row[] }>('POST', `${s(id)}/sort`, { keys }),

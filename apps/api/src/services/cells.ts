@@ -27,7 +27,7 @@ export interface UpdateCellsOptions {
 type Db = { tx: <T>(fn: (q: Queryable) => Promise<T>) => Promise<T> };
 
 /** Validate `updates` against the columns and merge them into `current`; returns the new cells and the changes. */
-function mergeCells(cols: Column[], current: Record<string, CellRaw>, updates: Record<string, unknown>, allowedColumnIds?: string[]) {
+function mergeCells(cols: Column[], current: Record<string, CellRaw>, updates: Record<string, unknown>, allowedColumnIds?: string[], lenientChoices = false) {
   const names = cols.map((c) => c.name);
   const cells = { ...current };
   const changes: CellChange[] = [];
@@ -35,7 +35,7 @@ function mergeCells(cols: Column[], current: Record<string, CellRaw>, updates: R
     const col = cols.find((c) => c.id === colId);
     if (!col) throw badRequest(`Unknown column ${colId}`);
     if (allowedColumnIds && !allowedColumnIds.includes(colId)) throw badRequest(`Column "${col.name}" is not editable in this request.`);
-    const next = normalizeCell(col, value, names);
+    const next = normalizeCell(col, value, names, { lenientChoices });
     const prev = cells[colId] ?? null;
     if (prev === next) continue;
     if (next === null) delete cells[colId];
@@ -82,7 +82,7 @@ export interface BulkRowUpdate {
  */
 export async function bulkUpdateCells(
   q: Queryable,
-  opts: { sheetId: string; items: BulkRowUpdate[]; userEmail: string; via: NonNullable<AuditInput['via']>; canEditLocked: boolean; columns: Column[] },
+  opts: { sheetId: string; items: BulkRowUpdate[]; userEmail: string; via: NonNullable<AuditInput['via']>; canEditLocked: boolean; columns: Column[]; /** Undo/redo restores values that predate the current dropdown choices. */ restore?: boolean },
 ): Promise<{ rowId: string; changes: CellChange[] }[]> {
   const byId = new Map((await loadRawRows(q, opts.sheetId)).map((r) => [r.id, r]));
   const merged = new Map<string, Record<string, unknown>>();
@@ -94,7 +94,7 @@ export async function bulkUpdateCells(
     const row = byId.get(rowId);
     if (!row) throw notFound('Row not found');
     if (row.locked && !opts.canEditLocked) throw lockedError();
-    const { cells, changes } = mergeCells(opts.columns, row.cells, updates);
+    const { cells, changes } = mergeCells(opts.columns, row.cells, updates, undefined, opts.restore);
     if (!changes.length) continue;
     writes.push({ id: rowId, cells });
     for (const c of changes) audits.push({ sheetId: opts.sheetId, rowId, columnId: c.columnId, action: 'cell.update', oldValue: c.from, newValue: c.to, userEmail: opts.userEmail, via: opts.via });

@@ -47,5 +47,5 @@ export function CellView({ column, value, contactName, onToggleCheckbox, readOnl
       </span>
     );
   }
-  return <>{formatValue(column, value)}</>;
+  return <span className="cell-text">{formatValue(column, value)}</span>;
 }

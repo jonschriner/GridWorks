@@ -67,6 +67,24 @@ export interface Row {
   updatedAt: string;
 }
 
+/** Changed cells of one row after a cell edit; `values` holds only the recomputed columns. */
+export interface RowDelta {
+  id: string;
+  cells: Record<string, CellRaw>;
+  values: Record<string, CellValue>;
+  updatedAt: string;
+}
+
+/** Patch rows in place of refetching them all; unknown ids are ignored and untouched rows keep their identity. */
+export function applyRowDeltas(rows: Row[], deltas: RowDelta[]): Row[] {
+  if (!deltas.length) return rows;
+  const by = new Map(deltas.map((d) => [d.id, d]));
+  return rows.map((r) => {
+    const d = by.get(r.id);
+    return d ? { ...r, cells: d.cells, values: { ...r.values, ...d.values }, updatedAt: d.updatedAt } : r;
+  });
+}
+
 export interface SheetSettings {
   gantt?: { startColumnId?: string; endColumnId?: string; baselineStartColumnId?: string; baselineEndColumnId?: string };
   /** Dependency scheduling (predecessors, durations, working calendar). */

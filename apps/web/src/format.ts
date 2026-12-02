@@ -1,4 +1,4 @@
-import { isErrorValue, type CellValue, type Column, type ColumnType } from '@gridworks/shared';
+import { isErrorValue, parseDateText, type CellValue, type Column, type ColumnType } from '@gridworks/shared';
 
 export const isError = (v: unknown) => isErrorValue(v);
 
@@ -58,6 +58,7 @@ export function parseEditorText(col: Pick<Column, 'type'>, text: string): unknow
     const n = Number(t.replace(/[,$\s]/g, ''));
     return Number.isFinite(n) ? n : t;
   }
+  if (col.type === 'date') return parseDateText(t) ?? t;
   return t;
 }
 

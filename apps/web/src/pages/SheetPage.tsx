@@ -31,6 +31,7 @@ import {
   sortRows,
   stepMatch,
   usableSortKeys,
+  applyRowDeltas,
   withDescendants,
   type CellRange,
   type CellRaw,
@@ -53,7 +54,10 @@ import {
   type StylePatch,
   type ViewState,
 } from '@gridworks/shared';
-import { api, type Contact, type FormatPatch } from '../api';
+import { api, type Contact, type FormatPatch, type RowsOrDelta } from '../api';
+
+type RowsUpdate = Row[] | ((prev: Row[]) => Row[]);
+const chain = (a: RowsUpdate | null, b: RowsUpdate): RowsUpdate => (a === null ? b : (prev) => (typeof b === 'function' ? b(typeof a === 'function' ? a(prev) : a) : b));
 import { ViewsMenu } from '../components/ViewsMenu';
 import { useSheetViews } from '../views/useSheetViews';
 import { AutomationDialog } from '../components/AutomationDialog';
@@ -253,7 +257,8 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
       return undefined;
     }
   };
-  const setRows = (next: Row[] | ((prev: Row[]) => Row[])) =>
+  const toUpdate = (r: RowsOrDelta): RowsUpdate => r.rows ?? ((prev: Row[]) => applyRowDeltas(prev, r.delta));
+  const setRows = (next: RowsUpdate) =>
     setData((d) => (d ? { ...d, rows: typeof next === 'function' ? next(d.rows) : next } : d));
 
   const rows = data?.rows ?? [];
@@ -463,7 +468,7 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
     guard(async () => {
       const before = rows.find((r) => r.id === rowId)?.cells[colId] ?? null;
       const r = await api.updateRow(sheetId, rowId, { [colId]: value });
-      setRows(r.rows);
+      setRows(toUpdate(r));
       record({ kind: 'cells', label: 'Edit cell', deltas: [{ rowId, columnId: colId, before, after: value as CellRaw }], created: [] });
       if (columns.find((c) => c.id === colId)?.type === 'contact') api.contacts(sheetId).then(setContacts, () => undefined);
     });
@@ -482,8 +487,8 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
       }),
     );
     if (!r) return;
-    setRows(r.rows);
-    record({ kind: 'cells', label, deltas: plan.deltas, created: snapshotRows(r.rows, r.createdRowIds) });
+    setRows(toUpdate(r));
+    record({ kind: 'cells', label, deltas: plan.deltas, created: r.rows ? snapshotRows(r.rows, r.createdRowIds) : [] });
     if (skipped) flash(skipped);
   };
 
@@ -517,21 +522,21 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
     const planned = planRestore(snaps, new Set(rows.map((r) => r.id)));
     const r = await api.bulkCells(sheetId, { updates, newRows: planned.map((p) => ({ cells: p.cells, position: p.position, anchorRowId: p.anchorRowId, anchorIndex: p.anchorIndex })) });
     history.current.mapAll((e) => remapRowIds(e, new Map(snaps.map((s, i) => [s.id, r.createdRowIds[i]]))));
-    return r.rows;
+    return toUpdate(r);
   };
   // Each returns the sheet's rows afterwards, or null when only formats changed.
-  const revert = async (e: HistoryEntry): Promise<Row[] | null> => {
+  const revert = async (e: HistoryEntry): Promise<RowsUpdate | null> => {
     switch (e.kind) {
       case 'cells': {
-        let latest: Row[] | null = null;
+        let latest: RowsUpdate | null = null;
         if (e.created.length) latest = (await api.deleteRows(sheetId, e.created.map((s) => s.id))).rows;
-        if (e.deltas.length) latest = (await api.bulkCells(sheetId, { updates: groupDeltas(e.deltas, 'before') })).rows;
+        if (e.deltas.length) latest = chain(latest, toUpdate(await api.bulkCells(sheetId, { updates: groupDeltas(e.deltas, 'before'), restore: true })));
         return latest;
       }
       case 'rows-deleted':
         return recreate(e.rows, []);
       case 'tree': {
-        let latest: Row[] | null = null;
+        let latest: RowsUpdate | null = null;
         for (const s of e.restore) latest = (await api.moveRow(sheetId, s.rowId, s.parentId, s.index)).rows;
         return latest;
       }
@@ -540,11 +545,11 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
         return null;
     }
   };
-  const reapply = async (e: HistoryEntry): Promise<Row[] | null> => {
+  const reapply = async (e: HistoryEntry): Promise<RowsUpdate | null> => {
     switch (e.kind) {
       case 'cells':
         if (e.created.length) return recreate(e.created, groupDeltas(e.deltas, 'after'));
-        return e.deltas.length ? (await api.bulkCells(sheetId, { updates: groupDeltas(e.deltas, 'after') })).rows : null;
+        return e.deltas.length ? toUpdate(await api.bulkCells(sheetId, { updates: groupDeltas(e.deltas, 'after'), restore: true })) : null;
       case 'rows-deleted':
         return (await api.deleteRows(sheetId, e.rows.map((s) => s.id))).rows;
       case 'tree':
@@ -987,7 +992,7 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
               canEdit={perm.editCells}
               canEditColumns={perm.editColumns}
               canEditLocked={perm.share}
-              onUpdateRow={async (rowId, cells) => setRows((await api.updateRow(sheetId, rowId, cells)).rows)}
+              onUpdateRow={async (rowId, cells) => setRows(toUpdate(await api.updateRow(sheetId, rowId, cells)))}
               onSaveSchedule={async (schedule) => {
                 await api.updateSheet(sheetId, { settings: { schedule } });
                 setData(await api.sheet(sheetId));

@@ -36,7 +36,7 @@ import { requireSheet } from '../services/access.js';
 import { listAudit, writeAudit } from '../services/audit.js';
 import { bulkUpdateCells, lockedError, updateCells, type BulkRowUpdate } from '../services/cells.js';
 import { pruneRulesForColumn } from '../services/formatting.js';
-import { loadColumns, loadRawRows, loadRows, loadSheetPayload, loadSummaryFields, normalizeCell } from '../services/sheetData.js';
+import { loadColumns, loadRawRows, loadRows, loadRowsDelta, loadSheetPayload, loadSummaryFields, normalizeCell } from '../services/sheetData.js';
 import { insertRows, updatePlacements, type NewRow } from '../services/rowBatch.js';
 import { applySchedule, checkScheduleSettings, rebuildSchedule, scheduleColumnGuard } from '../services/schedule.js';
 import { assertNoCrossSheetCycle, loadXRefs } from '../services/xrefs.js';
@@ -400,8 +400,14 @@ export function sheetRoutes(app: FastifyInstance, ctx: AppContext) {
     const { role } = await requireSheet(db, user, sheetId, 'editCells');
     const updates = body<{ cells: Record<string, unknown> }>(req).cells;
     if (!updates || typeof updates !== 'object') throw badRequest('cells object is required');
+    const T = Date.now();
+    const since = new Date(T - 1).toISOString();
     const changes = await updateCells(db, { sheetId, rowId, updates, userEmail: user.email, via: 'app', canEditLocked: atLeast(role, 'admin') });
     await ctx.automations.dispatch({ sheetId, rowId, kind: 'changed', changes, actor: user.email });
+    if (query<{ delta?: string }>(req).delta === '1') {
+      const delta = await loadRowsDelta(db, sheetId, { since, editedRowIds: changes.length ? [rowId] : [], editedColumnIds: changes.map((c) => c.columnId) });
+      if (delta) return { delta };
+    }
     return { rows: await loadRows(db, sheetId) };
   });
 
@@ -435,7 +441,8 @@ export function sheetRoutes(app: FastifyInstance, ctx: AppContext) {
     const user = currentUser(req);
     const { sheetId } = params<SheetParams>(req);
     const { role } = await requireSheet(db, user, sheetId, 'editCells');
-    const b = body<{ updates?: unknown; newRows?: unknown }>(req);
+    const b = body<{ updates?: unknown; newRows?: unknown; restore?: unknown }>(req);
+    const since = new Date(Date.now() - 1).toISOString();
     const updates = b.updates === undefined ? [] : b.updates;
     const newRows = b.newRows === undefined ? [] : b.newRows;
     if (!Array.isArray(updates) || !Array.isArray(newRows)) throw badRequest('updates and newRows must be lists.');
@@ -462,7 +469,7 @@ export function sheetRoutes(app: FastifyInstance, ctx: AppContext) {
     const result = await db.tx(async (q) => {
       const cols = await loadColumns(q, sheetId);
       const items: BulkRowUpdate[] = (updates as { rowId: string; cells: Record<string, unknown> }[]).map((u) => ({ rowId: u.rowId, updates: u.cells }));
-      const changed = await bulkUpdateCells(q, { sheetId, items, userEmail: user.email, via: 'app', canEditLocked, columns: cols });
+      const changed = await bulkUpdateCells(q, { sheetId, items, userEmail: user.email, via: 'app', canEditLocked, columns: cols, restore: b.restore === true });
       const names = cols.map((c) => c.name);
       const colById = new Map(cols.map((c) => [c.id, c]));
       let tree = planned.length ? await treeRows(q, sheetId) : [];
@@ -541,10 +548,15 @@ export function sheetRoutes(app: FastifyInstance, ctx: AppContext) {
     for (const a of result.added) {
       await ctx.automations.dispatch({ sheetId, rowId: a.rowId, kind: 'added', changes: Object.entries(a.cells).map(([columnId, to]) => ({ columnId, from: null, to })), actor: user.email });
     }
+    const delta = !planned.length && query<{ delta?: string }>(req).delta === '1'
+      ? await loadRowsDelta(db, sheetId, { since, editedRowIds: result.changed.map((c) => c.rowId), editedColumnIds: [...new Set(result.changed.flatMap((c) => c.changes.map((x) => x.columnId)))] })
+      : null;
+    const changedCells = result.changed.reduce((n, c) => n + c.changes.length, 0);
+    if (delta) return { delta, createdRowIds: [], changedCells };
     return {
       rows: await loadRows(db, sheetId),
       createdRowIds: result.added.map((a) => a.rowId),
-      changedCells: result.changed.reduce((n, c) => n + c.changes.length, 0),
+      changedCells,
     };
   });
 
