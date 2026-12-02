@@ -4,8 +4,9 @@
 // Key Vault references); Log Analytics + Application Insights.
 //
 //   az group create -n rg-gridworks-dev -l westus3
-//   az deployment group create -g rg-gridworks-dev -f infra/main.bicep -p infra/main.parameters.example.json \
+//   az deployment group create -g rg-gridworks-dev -f infra/main.bicep -p infra/main.parameters.json \
 //      -p postgresAdminPassword=<secret> updateRequestSecret=<secret>
+// Runs a single instance on purpose (per-process pub/sub, upload store and rate limits). See docs/DEPLOY_AZURE.md.
 
 targetScope = 'resourceGroup'
 
@@ -46,6 +47,27 @@ param updateRequestSecret string
 @description('Comma-separated internal email domains.')
 param internalDomains string = 'hdrinc.com'
 
+@description('Comma-separated emails that are always system administrators (Admin Center). Required for a usable first run: oidc mode has no default admin.')
+param systemAdmins string = ''
+
+@description('Public base URL used in emailed links. Empty = https://<webapp>.azurewebsites.net. Set it when the default host name has a region/hash suffix or a custom domain is used.')
+param publicBaseUrl string = ''
+
+@description('Seed demo users and sheets into an empty database. Leave false for anything but a throwaway environment.')
+param seedDemoData bool = false
+
+@description('Optional public IP of the operator workstation, allowed through the PostgreSQL firewall for data loading. Remove after the load.')
+param operatorIp string = ''
+
+@description('IANA time zone for date-based automation triggers.')
+param automationTimeZone string = 'UTC'
+
+@description('Scheduler period in seconds for date triggers (0 disables the scheduler).')
+param automationTickSeconds int = 60
+
+@description('Maximum attachment size in MB.')
+param maxUploadMb int = 50
+
 // Entra ID workforce tenant (HDR staff)
 param workforceTenantId string = ''
 param workforceApiAudience string = ''
@@ -59,17 +81,26 @@ param externalSpaClientId string = ''
 param externalAuthority string = ''
 param externalScopes string = ''
 
-@allowed(['console', 'graph'])
+@allowed(['console', 'graph', 'smtp'])
 param emailDriver string = 'console'
 param graphTenantId string = ''
 param graphClientId string = ''
 @secure()
 param graphClientSecret string = ''
 param graphSender string = ''
+param smtpHost string = ''
+param smtpPort int = 587
+param smtpSecure bool = false
+param smtpRequireTls bool = true
+param smtpUser string = ''
+@secure()
+param smtpPass string = ''
+param smtpFrom string = ''
 
 var suffix = uniqueString(resourceGroup().id, appName, environmentName)
 var baseName = '${appName}-${environmentName}'
 var webAppName = '${baseName}-${take(suffix, 6)}'
+var effectivePublicBaseUrl = empty(publicBaseUrl) ? 'https://${webAppName}.azurewebsites.net' : publicBaseUrl
 var storageName = toLower('st${take(appName, 10)}${take(suffix, 10)}')
 var keyVaultName = 'kv-${take(appName, 8)}-${take(suffix, 10)}'
 var postgresName = 'psql-${baseName}-${take(suffix, 6)}'
@@ -169,6 +200,13 @@ resource postgresAllowAzure 'Microsoft.DBforPostgreSQL/flexibleServers/firewallR
   properties: { startIpAddress: '0.0.0.0', endIpAddress: '0.0.0.0' }
 }
 
+resource postgresOperator 'Microsoft.DBforPostgreSQL/flexibleServers/firewallRules@2024-08-01' = if (!empty(operatorIp)) {
+  parent: postgres
+  name: 'OperatorWorkstation'
+  properties: { startIpAddress: operatorIp, endIpAddress: operatorIp }
+  dependsOn: [postgresAllowAzure]
+}
+
 /* ------------------------------ key vault ----------------------------- */
 
 resource vault 'Microsoft.KeyVault/vaults@2023-07-01' = {
@@ -205,14 +243,21 @@ resource secretGraph 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = if (!empty
   properties: { value: graphClientSecret }
 }
 
+resource secretSmtp 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = if (!empty(smtpPass)) {
+  parent: vault
+  name: 'smtp-pass'
+  properties: { value: smtpPass }
+}
+
 /* ------------------------------ app service --------------------------- */
 
+// Exactly one instance: real-time pub/sub, the import upload store and form rate limits are per process.
 resource plan 'Microsoft.Web/serverfarms@2023-12-01' = {
   name: 'asp-${baseName}-${take(suffix, 6)}'
   location: location
   kind: 'linux'
   tags: tags
-  sku: { name: appServiceSku }
+  sku: { name: appServiceSku, capacity: 1 }
   properties: { reserved: true }
 }
 
@@ -223,10 +268,21 @@ var baseSettings = [
   { name: 'SCM_DO_BUILD_DURING_DEPLOYMENT', value: 'false' }
   { name: 'AUTH_MODE', value: 'oidc' }
   { name: 'INTERNAL_DOMAINS', value: internalDomains }
-  { name: 'PUBLIC_BASE_URL', value: 'https://${webAppName}.azurewebsites.net' }
+  { name: 'PUBLIC_BASE_URL', value: effectivePublicBaseUrl }
+  { name: 'SYSTEM_ADMINS', value: systemAdmins }
   { name: 'DATABASE_URL', value: '@Microsoft.KeyVault(VaultName=${keyVaultName};SecretName=database-url)' }
   { name: 'DATABASE_SSL', value: 'true' }
-  { name: 'SEED_ON_EMPTY', value: environmentName == 'prod' ? 'false' : 'true' }
+  { name: 'SEED_ON_EMPTY', value: seedDemoData ? 'true' : 'false' }
+  { name: 'AUTOMATION_TIMEZONE', value: automationTimeZone }
+  { name: 'AUTOMATION_TICK_SECONDS', value: string(automationTickSeconds) }
+  { name: 'MAX_UPLOAD_MB', value: string(maxUploadMb) }
+  { name: 'WEBSITES_CONTAINER_START_TIME_LIMIT', value: '300' }
+  { name: 'SMTP_HOST', value: smtpHost }
+  { name: 'SMTP_PORT', value: string(smtpPort) }
+  { name: 'SMTP_SECURE', value: smtpSecure ? 'true' : 'false' }
+  { name: 'SMTP_REQUIRE_TLS', value: smtpRequireTls ? 'true' : 'false' }
+  { name: 'SMTP_USER', value: smtpUser }
+  { name: 'SMTP_FROM', value: smtpFrom }
   { name: 'UPDATE_REQUEST_SECRET', value: '@Microsoft.KeyVault(VaultName=${keyVaultName};SecretName=update-request-secret)' }
   { name: 'STORAGE_DRIVER', value: 'azure' }
   { name: 'AZURE_STORAGE_ACCOUNT_URL', value: storage.properties.primaryEndpoints.blob }
@@ -236,7 +292,8 @@ var baseSettings = [
   { name: 'GRAPH_CLIENT_ID', value: graphClientId }
   { name: 'GRAPH_SENDER', value: graphSender }
   { name: 'APPLICATIONINSIGHTS_CONNECTION_STRING', value: appInsights.properties.ConnectionString }
-  { name: 'ApplicationInsightsAgent_EXTENSION_VERSION', value: '~3' }
+  // Auto-instrumentation applies to the zip-deploy (Node runtime) option only; the app has no App Insights SDK.
+  { name: 'ApplicationInsightsAgent_EXTENSION_VERSION', value: empty(containerImage) ? '~3' : 'disabled' }
   { name: 'OIDC_WORKFORCE_ISSUER', value: empty(workforceTenantId) ? '' : '${environment().authentication.loginEndpoint}${workforceTenantId}/v2.0' }
   { name: 'OIDC_WORKFORCE_AUDIENCE', value: workforceApiAudience }
   { name: 'OIDC_WORKFORCE_SPA_CLIENT_ID', value: workforceSpaClientId }
@@ -249,6 +306,7 @@ var baseSettings = [
   { name: 'OIDC_EXTERNAL_SCOPES', value: externalScopes }
 ]
 var graphSecretSetting = empty(graphClientSecret) ? [] : [{ name: 'GRAPH_CLIENT_SECRET', value: '@Microsoft.KeyVault(VaultName=${keyVaultName};SecretName=graph-client-secret)' }]
+var smtpSecretSetting = empty(smtpPass) ? [] : [{ name: 'SMTP_PASS', value: '@Microsoft.KeyVault(VaultName=${keyVaultName};SecretName=smtp-pass)' }]
 
 resource web 'Microsoft.Web/sites@2023-12-01' = {
   name: webAppName
@@ -256,7 +314,7 @@ resource web 'Microsoft.Web/sites@2023-12-01' = {
   kind: empty(containerImage) ? 'app,linux' : 'app,linux,container'
   tags: tags
   identity: { type: 'SystemAssigned' }
-  dependsOn: [secretDbUrl, secretUpdateRequest, postgresDb]
+  dependsOn: [secretDbUrl, secretUpdateRequest, secretGraph, secretSmtp, postgresDb]
   properties: {
     serverFarmId: plan.id
     httpsOnly: true
@@ -270,8 +328,23 @@ resource web 'Microsoft.Web/sites@2023-12-01' = {
       http20Enabled: true
       healthCheckPath: '/api/health'
       acrUseManagedIdentityCreds: !empty(containerRegistryName)
-      appSettings: concat(baseSettings, graphSecretSetting)
+      numberOfWorkers: 1
+      appSettings: concat(baseSettings, graphSecretSetting, smtpSecretSetting)
     }
+  }
+}
+
+resource webDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = {
+  scope: web
+  name: 'to-log-analytics'
+  properties: {
+    workspaceId: logs.id
+    logs: [
+      { category: 'AppServiceHTTPLogs', enabled: true }
+      { category: 'AppServiceConsoleLogs', enabled: true }
+      { category: 'AppServiceAppLogs', enabled: true }
+    ]
+    metrics: [{ category: 'AllMetrics', enabled: true }]
   }
 }
 
@@ -310,6 +383,7 @@ resource webAcrRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!
 }
 
 output webAppName string = web.name
+output publicBaseUrl string = effectivePublicBaseUrl
 output webAppUrl string = 'https://${web.properties.defaultHostName}'
 output postgresHost string = postgres.properties.fullyQualifiedDomainName
 output storageAccount string = storage.name

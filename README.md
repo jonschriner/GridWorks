@@ -416,6 +416,8 @@ Sheet settings → **Dependencies…** (Gantt view toolbar) enables Smartsheet-s
 
 ## Deploying to Azure
 
+The step-by-step pilot runbook (resources, app registrations, migrations, data load, backups, smoke tests, rollback) is [`docs/DEPLOY_AZURE.md`](docs/DEPLOY_AZURE.md). The notes below are a summary.
+
 ### 1. Register the two Entra apps
 
 **A. Workforce tenant (HDR staff)**
@@ -491,7 +493,7 @@ The startup command is `node apps/api/dist/server.js`. Migrations run automatica
 
 For production:
 
-- Set `environmentName=prod` (this disables seeding) and size up the App Service and Postgres SKUs.
+- Leave `seedDemoData=false` (the default), set `systemAdmins`, and size up the App Service and Postgres SKUs. Keep a single instance (see Known limitations).
 - Replace the `AllowAzureServices` Postgres firewall rule with VNet integration and private access.
 - Add Front Door or WAF if needed.
 
@@ -501,25 +503,24 @@ For production:
 
 `npm test` runs Node's built-in test runner on the compiled output:
 
-- **packages/shared:** 69 tests.
+- **packages/shared:**
   - Formula engine: parsing, precedence, IF and comparisons, ROUND, dates and NETDAYS, CHILDREN/PARENT/CALCPERCENT across 3 to 7 levels, cycles and errors, rename rewriting, and a 5,000-row performance check.
   - Permission policy and external caps.
   - Hierarchy planners (insert, indent, outdent, move, renumbering, order preservation).
-- **apps/api:** 64 tests using `fastify.inject` against in-memory PGlite with the seeded demo data.
+- **apps/api:** tests using `fastify.inject` against in-memory PGlite with the seeded demo data.
   - Permissions and 403s for externals, invitations, expiry, revocation and inheritance, plus the DB constraint.
   - Hierarchy operations via the API.
   - Formula recomputation and `#CIRCULAR`.
   - Column operations, the audit log, and the update-request token flow (tampered, expired, revoked, single-use, column scoping).
   - Summary fields, view settings, attachments, and config/auth helpers (dev-auth production guard, claim parsing, tokens).
 
-### Verification status of this drop
+The list above is the original core; the suites have since grown with every feature (formatting, forms, automations, cross-sheet formulas, reports, views, real-time, admin, scheduling); `npm test` is the source of truth for counts.
 
-The code was written in an **offline sandbox with no npm registry access**, so the real third-party packages (Fastify, PGlite, pg, jose, Azure SDKs, MSAL) could not be installed there. Checks done there:
+### Verification status
 
-- The TypeScript build, the Vite production build, and all 133 tests passed. The API code ran against small local stand-ins: a Fastify-compatible shim and a SQLite-backed PGlite shim.
-- The API, the dev script and the UI were smoke-tested in headless Chromium.
-
-The first `npm install` on a connected machine pulls the real packages; run `npm run build && npm test` once to confirm. No `package-lock.json` is included for the same reason; commit the one `npm install` generates.
+- **Verified:** build (`npm run build`), typecheck and the test suites run against in-memory PGlite and the real npm packages (Fastify, PGlite, jose, exceljs, Azure SDKs).
+- **Not verified against real infrastructure:** PostgreSQL (the `pg` driver path and migrations 001-011 have not run on a real server), Entra ID / External ID token validation and the MSAL sign-in flow, Azure Blob storage (including managed identity), Microsoft Graph email, SMTP TLS, Key Vault references, the Bicep template and the Docker image. `docs/DEPLOY_AZURE.md` marks each unverified step.
+- No `package-lock.json` is committed; the first `npm install` generates one. Commit it so deployments are reproducible.
 
 ---
 
@@ -537,12 +538,19 @@ Everything else follows the requested stack: Node 20+, Fastify, `pg` with plain 
 
 ## Known limitations / stubs
 
-- The Graph email sender is implemented (client-credentials token plus `sendMail`) but has not been exercised against a tenant.
-- Real-time collaboration isn't implemented: other users' changes appear on reload or after your next edit.
-- Every mutation recomputes and returns the whole sheet, which is fine for typical sheet sizes. Incremental recompute is listed under next steps.
-- Only one level of comments (flat per row), no @mentions, and no notifications beyond invitation and update-request emails.
-- Formulas can't reference other sheets, and summary fields can't hold formulas.
-- Gantt has no dependencies or predecessors and no drag-to-reschedule.
+Deployment and scale:
+
+- **Run exactly one API instance.** Real-time pub/sub (`RealtimeHub`), the Excel/CSV upload store (20 min, per process) and the form/update-request rate limiters are in-memory. Several instances need a shared pub/sub (Postgres `LISTEN/NOTIFY` or Redis), sticky sessions for imports and a shared limiter. The Bicep template pins one instance.
+- **Never run against real infrastructure yet:** PostgreSQL (the `pg` pool, SSL and migrations 001-011), Entra ID / External ID token validation and MSAL sign-in, Azure Blob with managed identity, Key Vault references, the Bicep template and the Docker image. Tests use PGlite only.
+- **Email:** the Graph sender (`sendMail`, client credentials) has never been tried against a tenant; the built-in SMTP client's STARTTLS/implicit TLS paths are untested against a real server. Use `console` only for testing: it logs links and answers.
+- Every mutation recomputes and returns the whole sheet; fine for typical sizes, not incremental.
+- No row-level security: externals see a sheet or nothing. No malware scanning of attachments (do it at the storage boundary).
+
+Features:
+
+- **Migrated Smartsheet content is draft-quality where Smartsheet's API gave no detail:** automations import as **disabled drafts** with the missing parameters listed; form logic conversion is partial (unmapped rules are counted, not guessed; historical submissions and published links are not imported); cross-sheet formulas whose references were lost in the export are not restored; row-bounded cross-sheet ranges import as whole columns.
+- Cross-sheet formulas, reports and dashboards, @mention notifications, saved views and Gantt dependencies exist (see their sections) with the limits listed there. Examples: summary fields cannot hold formulas; comments are one flat thread per row; automations do not fire for imported rows or schedule cascades; Gantt parents support only FS/SS links.
+- Not built: Smartsheet approval requests, generated documents, digest alerts, attachment/comment triggers, native multi-value columns (multi-select answers are stored as delimited text), font/size/alignment/number formats in conditional formatting, access-review (re-certification) workflows for external shares.
 
 ## Intake forms
 
@@ -560,14 +568,12 @@ The sampled captures contain text and textarea (including generic `test1` and nu
 
 ## Next steps
 
-1. **Smartsheet API importer.** Map workspaces, sheets, columns (including formulas), the row hierarchy, contacts, comments, attachments and shares into this schema. Flag the 66 % of outside shares that had share/admin rights and down-map them to Editor. Do a dry run with a policy report first.
-2. ~~**Automation rules engine**~~ Done: see [Automations](#automations). Remaining: Smartsheet approval requests, generated documents, digest alerts and attachment/comment triggers.
-3. **Forms rollout.** Review imported drafts and replace links for the 31 published forms. See [Intake forms](#intake-forms).
-4. **Reports and dashboards:** cross-sheet reports, charts, and dashboard widgets including summary fields.
-5. **Conditional formatting** (row and cell rules) plus cell-level formats.
-6. **Row-level security** (e.g. externals see only rows assigned to them), optionally backed by Postgres RLS.
-7. **Delta sync and real-time:** a per-sheet change sequence plus SSE or WebSocket, incremental formula recompute, and optimistic concurrency (row versions).
-8. `@mentions` and notifications, row locking, a dependencies/critical path in Gantt, Excel import and export, and an admin console for access reviews (periodic re-certification of external shares).
+1. **Pilot deployment** following [`docs/DEPLOY_AZURE.md`](docs/DEPLOY_AZURE.md); this closes most "never run against real infrastructure" gaps.
+2. **Migration rollout.** The importer (`scripts/gridworks_import.py` in the separate migration repo) produces SQL plus attachment files; run it with the CLIs described above, review automation and form drafts by hand, and replace links for the 31 published forms.
+3. **Multi-instance readiness:** shared pub/sub, shared upload store and rate limiter, if one instance proves insufficient.
+4. **Row-level security** (e.g. externals see only rows assigned to them), optionally backed by Postgres RLS.
+5. **Delta sync:** a per-sheet change sequence, incremental formula recompute and optimistic concurrency (row versions).
+6. Remaining Smartsheet parity listed under *Known limitations*, and access reviews for external shares.
 
 ## Renaming
 
