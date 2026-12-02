@@ -8,7 +8,8 @@
     "build": "tsc -b",
     "test": "node ../../scripts/run-tests.mjs dist/test",
     "start": "node dist/server.js",
-    "cf-import": "node dist/cf-import-cli.js"
+    "cf-import": "node dist/cf-import-cli.js",
+    "xref-import": "node dist/xref-import-cli.js"
   },
   "dependencies": {
     "@azure/identity": "^4.5.0",

@@ -17,6 +17,14 @@ export type Node =
   | { k: 'str'; v: string }
   | { k: 'bool'; v: boolean }
   | { k: 'ref'; name: string }
+  /** {Reference Name}: a named range on another sheet. */
+  | { k: 'xref'; name: string }
+  /** @cell inside a criterion expression: the value being tested. */
+  | { k: 'cell' }
+  /** [A]:[B] - every row of one or more columns of this sheet. */
+  | { k: 'colrange'; from: string; to: string }
+  /** [A]@row:[B]@row - the cells of one row from column A to column B. */
+  | { k: 'rowrange'; from: string; to: string }
   | { k: 'call'; name: string; args: Node[] }
   | { k: 'unary'; op: '-' | '+'; e: Node }
   | { k: 'bin'; op: BinaryOp; l: Node; r: Node };
@@ -25,7 +33,10 @@ type Token =
   | { t: 'num'; v: number; pos: number }
   | { t: 'str'; v: string; pos: number }
   | { t: 'ident'; v: string; pos: number }
-  | { t: 'ref'; v: string; pos: number }
+  | { t: 'ref'; v: string; pos: number; row: boolean }
+  | { t: 'xref'; v: string; pos: number }
+  | { t: 'cell'; pos: number }
+  | { t: ':'; pos: number }
   | { t: 'op'; v: string; pos: number }
   | { t: '('; pos: number }
   | { t: ')'; pos: number }
@@ -79,11 +90,32 @@ export function tokenize(src: string): Token[] {
       if (end < 0) throw new FormulaSyntaxError('Unterminated column reference', i);
       const name = src.slice(i + 1, end).trim();
       if (!name) throw new FormulaSyntaxError('Empty column reference', i);
-      tokens.push({ t: 'ref', v: name, pos: i });
+      const refPos = i;
       i = end + 1;
-      // Smartsheet-style "@row" suffix means "this row", which is the only scope supported.
+      // Smartsheet-style "@row" suffix means "this row".
       const at = /^@row\b/i.exec(src.slice(i));
       if (at) i += at[0].length;
+      tokens.push({ t: 'ref', v: name, pos: refPos, row: !!at });
+      continue;
+    }
+    if (c === '{') {
+      const end = src.indexOf('}', i + 1);
+      if (end < 0) throw new FormulaSyntaxError('Unterminated cross-sheet reference', i);
+      const name = src.slice(i + 1, end).trim();
+      if (!name) throw new FormulaSyntaxError('Empty cross-sheet reference', i);
+      tokens.push({ t: 'xref', v: name, pos: i });
+      i = end + 1;
+      continue;
+    }
+    const cellTok = /^@cell\b/i.exec(src.slice(i));
+    if (cellTok) {
+      tokens.push({ t: 'cell', pos: i });
+      i += cellTok[0].length;
+      continue;
+    }
+    if (c === ':') {
+      tokens.push({ t: ':', pos: i });
+      i++;
       continue;
     }
     if (/[A-Za-z_]/.test(c)) {
@@ -182,8 +214,18 @@ export function parseFormula(source: string): Node {
         return { k: 'num', v: t.v };
       case 'str':
         return { k: 'str', v: t.v };
-      case 'ref':
+      case 'xref':
+        return { k: 'xref', name: t.v };
+      case 'cell':
+        return { k: 'cell' };
+      case 'ref': {
+        if (peek().t === ':' && tokens[p + 1]?.t === 'ref') {
+          next();
+          const to = next() as Extract<Token, { t: 'ref' }>;
+          return t.row && to.row ? { k: 'rowrange', from: t.v, to: to.v } : { k: 'colrange', from: t.v, to: to.v };
+        }
         return { k: 'ref', name: t.v };
+      }
       case 'ident': {
         if (peek().t === '(') {
           next();
@@ -223,41 +265,62 @@ export function parseFormula(source: string): Node {
   return node;
 }
 
+/** Visit a node and all of its descendants. */
+export function forEachNode(node: Node, fn: (n: Node) => void): void {
+  fn(node);
+  if (node.k === 'call') node.args.forEach((a) => forEachNode(a, fn));
+  else if (node.k === 'unary') forEachNode(node.e, fn);
+  else if (node.k === 'bin') {
+    forEachNode(node.l, fn);
+    forEachNode(node.r, fn);
+  }
+}
+
 /** Column names referenced by a formula (deduplicated, original casing). */
 export function referencedColumns(formula: string): string[] {
   const out = new Map<string, string>();
-  const walk = (n: Node) => {
-    if (n.k === 'ref' && !out.has(n.name.toLowerCase())) out.set(n.name.toLowerCase(), n.name);
-    else if (n.k === 'call') n.args.forEach(walk);
-    else if (n.k === 'unary') walk(n.e);
-    else if (n.k === 'bin') {
-      walk(n.l);
-      walk(n.r);
-    }
+  const add = (name: string) => {
+    if (!out.has(name.toLowerCase())) out.set(name.toLowerCase(), name);
   };
-  walk(parseFormula(formula));
+  forEachNode(parseFormula(formula), (n) => {
+    if (n.k === 'ref') add(n.name);
+    else if (n.k === 'colrange' || n.k === 'rowrange') {
+      add(n.from);
+      add(n.to);
+    }
+  });
+  return [...out.values()];
+}
+
+/** Cross-sheet reference names ({Name}) used by a formula (deduplicated, original casing). */
+export function referencedXRefs(formula: string): string[] {
+  const out = new Map<string, string>();
+  forEachNode(parseFormula(formula), (n) => {
+    if (n.k === 'xref' && !out.has(n.name.toLowerCase())) out.set(n.name.toLowerCase(), n.name);
+  });
   return [...out.values()];
 }
 
 /** Function names used by a formula (upper-case). */
 export function referencedFunctions(formula: string): string[] {
   const out = new Set<string>();
-  const walk = (n: Node) => {
-    if (n.k === 'call') {
-      out.add(n.name);
-      n.args.forEach(walk);
-    } else if (n.k === 'unary') walk(n.e);
-    else if (n.k === 'bin') {
-      walk(n.l);
-      walk(n.r);
-    }
-  };
-  walk(parseFormula(formula));
+  forEachNode(parseFormula(formula), (n) => {
+    if (n.k === 'call') out.add(n.name);
+  });
   return [...out];
+}
+
+/** Rewrite {Old Name} references to {New Name}, leaving strings and [column] names untouched. */
+export function renameXRefInFormula(formula: string, oldName: string, newName: string): string {
+  return rewriteBracketed(formula, '{', '}', oldName, newName);
 }
 
 /** Rewrite [Old Name] references to [New Name], leaving string literals untouched. */
 export function renameColumnInFormula(formula: string, oldName: string, newName: string): string {
+  return rewriteBracketed(formula, '[', ']', oldName, newName);
+}
+
+function rewriteBracketed(formula: string, open: '[' | '{', close: ']' | '}', oldName: string, newName: string): string {
   let out = '';
   let i = 0;
   const target = oldName.trim().toLowerCase();
@@ -274,14 +337,15 @@ export function renameColumnInFormula(formula: string, oldName: string, newName:
       i = j + 1;
       continue;
     }
-    if (c === '[') {
-      const end = formula.indexOf(']', i + 1);
+    if (c === '[' || c === '{') {
+      const closer = c === '[' ? ']' : '}';
+      const end = formula.indexOf(closer, i + 1);
       if (end < 0) {
         out += formula.slice(i);
         break;
       }
       const name = formula.slice(i + 1, end);
-      out += name.trim().toLowerCase() === target ? `[${newName}]` : formula.slice(i, end + 1);
+      out += c === open && name.trim().toLowerCase() === target ? `${open}${newName}${close}` : formula.slice(i, end + 1);
       i = end + 1;
       continue;
     }

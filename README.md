@@ -181,6 +181,18 @@ Users with no access get `404`, so the existence of a sheet isn't leaked.
 - The server evaluates on every read and returns `values` (computed) next to `cells` (raw) for each row.
 - Renaming a column rewrites `[Old Name]` references in column formulas and cell formulas (string literals are left alone).
 
+### Cross-sheet references
+
+Added functions: `INDEX`, `MATCH` (exact by default; a miss is `#NO MATCH`), `VLOOKUP`, `COLLECT`, `COUNTIF(S)`, `SUMIF(S)`, `AVERAGEIF(S)`, `JOIN` and `SUBSTITUTE`. Criteria accept operators (`">5"`), `*`/`?` wildcards and `@cell` expressions. Ranges: `[A]:[B]` and `[A]@row:[B]@row`.
+
+- A **named reference** points at one or more columns of another sheet. Create one with **Reference another sheet…** in the column formula editor, then use it as `{Costs - Amount}`, e.g. `SUM({Costs - Amount})` or `INDEX(COLLECT({Costs - Amount}, {Costs - ID}, [ID]@row), 1)`. References are whole-column ranges and are stored in `sheet_xrefs` (migration `007_xsheet.sql`). Renaming a reference rewrites `{Old}` in formulas.
+- **Permissions (decision):** like Smartsheet, creating, renaming or deleting a reference needs `editColumns` on the destination sheet (internal users only) *and* access to the source sheet. Evaluation then runs with server authority, so viewers of the destination see only formula results, never source data. Source sheet and column names are hidden from callers who cannot open the source. Access is not re-checked at view time.
+- **Errors:** `#INVALID REF` (source sheet or column gone), `#CIRCULAR REFERENCE` (cross-sheet cycle), `#NO MATCH`, `#LIMIT`. Saving a formula that would create a cross-sheet cycle is rejected with 400 and rolled back.
+- **Recompute:** values are computed on read, so dependents are always current. Source sheets are preloaded by a bounded BFS (max 40 sheets, 200k rows, depth 8, 200 refs per sheet; beyond that `#LIMIT`). After a mutation the in-process `xsheetEvents` emitter publishes `dependents-changed {sourceSheetId, dependentSheetIds}`, coalesced and async, for the realtime layer to fan out.
+- **API:** `GET/POST /api/sheets/:id/xrefs`, `PATCH/DELETE /api/sheets/:id/xrefs/:xrefId`, `GET /api/sheets/:id/xref-graph`, `GET /api/xref/sheets?q=`, `GET /api/xref/sheets/:sheetId/columns`.
+- **Importer:** `npm run xref-import -w @gridworks/api -- --export-dir <sample_export/workspace> [--dry-run] [--borrow-references] [--sheet id]... [--report file] [--details]` rebuilds references from the Smartsheet JSON `crossSheetReferences`, translates the column and cell formulas, and runs against a database already loaded by the Python importer. `--dry-run` rolls back and reports unresolved references and error counts by code. On the captured export, 12 of 19 column formulas containing `{` translate; the rest belong to a sheet copy ("Quality Control (XCEL) Archive 2.0") that lost its definitions, and `--borrow-references` reuses same-named definitions from other sheets as a guess. Reports name sheets and formulas: keep them out of version control.
+- **Gaps:** row-bounded ranges import as whole columns; events fire only for authenticated sheet mutations (not public forms or update requests); cell-level formulas are restored only where they differ from the column formula.
+
 ---
 
 ## API overview
@@ -457,7 +469,7 @@ The sampled captures contain text and textarea (including generic `test1` and nu
 5. **Conditional formatting** (row and cell rules) plus cell-level formats.
 6. **Row-level security** (e.g. externals see only rows assigned to them), optionally backed by Postgres RLS.
 7. **Delta sync and real-time:** a per-sheet change sequence plus SSE or WebSocket, incremental formula recompute, and optimistic concurrency (row versions).
-8. Cross-sheet references, `@mentions` and notifications, row locking, a dependencies/critical path in Gantt, Excel import and export, and an admin console for access reviews (periodic re-certification of external shares).
+8. `@mentions` and notifications, row locking, a dependencies/critical path in Gantt, Excel import and export, and an admin console for access reviews (periodic re-certification of external shares).
 
 ## Renaming
 

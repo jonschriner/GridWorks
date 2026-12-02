@@ -1,10 +1,13 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { COLUMN_TYPES, SUPPORTED_FUNCTIONS, type Column, type ColumnOptions, type ColumnType } from '@gridworks/shared';
+import { CrossSheetRefDialog } from './CrossSheetRefDialog';
 import { ErrorNote, Modal } from './Modal';
 
 interface Props {
   column: Column | null; // null = new column
   columns: Column[];
+  /** Needed for "Reference another sheet". */
+  sheetId?: string;
   canEdit: boolean;
   onClose: () => void;
   onSave: (patch: { name: string; type: ColumnType; options: ColumnOptions; formula?: string; isPrimary?: boolean }) => Promise<void>;
@@ -23,7 +26,7 @@ const TYPE_LABELS: Record<ColumnType, string> = {
   formula: 'Column formula',
 };
 
-export function ColumnDialog({ column, columns, canEdit, onClose, onSave, onDelete, onMove }: Props) {
+export function ColumnDialog({ column, columns, sheetId, canEdit, onClose, onSave, onDelete, onMove }: Props) {
   const [name, setName] = useState(column?.name ?? '');
   const [type, setType] = useState<ColumnType>(column?.type ?? 'text');
   const [choices, setChoices] = useState((column?.options.choices ?? []).join('\n'));
@@ -32,7 +35,15 @@ export function ColumnDialog({ column, columns, canEdit, onClose, onSave, onDele
   const [currency, setCurrency] = useState(!!column?.options.currency);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [refDialog, setRefDialog] = useState(false);
+  const formulaInput = useRef<HTMLInputElement>(null);
 
+  const insertRef = (refName: string) => {
+    const el = formulaInput.current;
+    const at = el?.selectionStart ?? formula.length;
+    const end = el?.selectionEnd ?? at;
+    setFormula(formula.slice(0, at) + `{${refName}}` + formula.slice(end));
+  };
   const run = async (fn: () => Promise<void>) => {
     setBusy(true);
     setError(null);
@@ -88,8 +99,15 @@ export function ColumnDialog({ column, columns, canEdit, onClose, onSave, onDele
         <>
           <label className="field">
             <span>Formula (applies to every row)</span>
-            <input className="mono" value={formula} onChange={(e) => setFormula(e.target.value)} placeholder="[Cost] * [Qty]" disabled={!canEdit} />
+            <input ref={formulaInput} className="mono" value={formula} onChange={(e) => setFormula(e.target.value)} placeholder="[Cost] * [Qty]" disabled={!canEdit} />
           </label>
+          {canEdit && sheetId && (
+            <p>
+              <button type="button" onClick={() => setRefDialog(true)}>
+                Reference another sheet…
+              </button>
+            </p>
+          )}
           <label className="field">
             <span>Display as</span>
             <select value={format} onChange={(e) => setFormat(e.target.value as ColumnOptions['format'])} disabled={!canEdit}>
@@ -108,8 +126,22 @@ export function ColumnDialog({ column, columns, canEdit, onClose, onSave, onDele
               straight into a cell, e.g. <code>=MAX(CHILDREN())</code>.
             </p>
             <p className="muted">Functions: {SUPPORTED_FUNCTIONS.join(', ')}</p>
+            <p>
+              Other sheets: create a reference with <em>Reference another sheet…</em>, then use <code>{'{Reference Name}'}</code>, e.g.{' '}
+              <code>{'INDEX(COLLECT({Costs - Amount}, {Costs - ID}, [ID]@row), 1)'}</code>. Ranges within a sheet: <code>[Col]:[Col]</code>.
+            </p>
           </details>
         </>
+      )}
+      {refDialog && sheetId && (
+        <CrossSheetRefDialog
+          sheetId={sheetId}
+          onClose={() => setRefDialog(false)}
+          onPick={(refName) => {
+            insertRef(refName);
+            setRefDialog(false);
+          }}
+        />
       )}
       <ErrorNote error={error} />
       <div className="modal-actions">

@@ -1,5 +1,4 @@
 import {
-  computeSheet,
   orderTree,
   validateFormula,
   type CellRaw,
@@ -17,6 +16,7 @@ import { badRequest } from '../errors.js';
 import { loadCellFormats, loadCfRules } from './formatting.js';
 import type { SheetRecord } from './access.js';
 import { EMAIL_RE } from '../auth/index.js';
+import { computeWithXRefs } from './xrefs.js';
 
 export function mapColumn(r: Record<string, unknown>): Column {
   return {
@@ -71,7 +71,7 @@ export async function loadRows(q: Queryable, sheetId: string, columns?: Column[]
   const comments = await countsBy(q, 'comments', sheetId);
   const attachments = await countsBy(q, 'attachments', sheetId);
   const ordered = orderTree(raw);
-  const values = computeSheet(cols, ordered);
+  const values = await computeWithXRefs(q, sheetId, cols, ordered);
   return ordered.map((r) => ({
     id: r.id,
     sheetId,

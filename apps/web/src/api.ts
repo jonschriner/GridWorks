@@ -62,6 +62,17 @@ async function request<T>(method: string, path: string, body?: unknown, opts: { 
 
 const s = (id: string) => `/api/sheets/${encodeURIComponent(id)}`;
 
+export interface XRefInfo {
+  id: string;
+  name: string;
+  sourceSheetId: string;
+  sourceColumnIds: string[];
+  /** null when the viewer cannot open the source sheet. */
+  sourceSheetName: string | null;
+  sourceColumnNames: (string | null)[];
+  valid: boolean;
+}
+
 export interface DevUser {
   email: string;
   displayName: string;
@@ -167,6 +178,13 @@ export const api = {
   history: (id: string, rowId: string, columnId?: string) =>
     request<AuditEntry[]>('GET', `${s(id)}/history?rowId=${rowId}${columnId ? `&columnId=${columnId}` : ''}`),
   contacts: (id: string) => request<Contact[]>('GET', `${s(id)}/contacts`),
+
+  xrefs: (id: string) => request<{ xrefs: XRefInfo[] }>('GET', `${s(id)}/xrefs`),
+  createXRef: (id: string, body: { name: string; sourceSheetId: string; columnIds: string[] }) => request<{ xref: XRefInfo }>('POST', `${s(id)}/xrefs`, body),
+  renameXRef: (id: string, xrefId: string, name: string) => request<{ xrefs: XRefInfo[] }>('PATCH', `${s(id)}/xrefs/${xrefId}`, { name }),
+  deleteXRef: (id: string, xrefId: string) => request<void>('DELETE', `${s(id)}/xrefs/${xrefId}`),
+  xrefSheets: (q: string) => request<{ sheets: { id: string; name: string; workspaceName: string }[] }>('GET', `/api/xref/sheets?q=${encodeURIComponent(q)}`),
+  xrefSourceColumns: (sheetId: string) => request<{ sheet: { id: string; name: string }; columns: { id: string; name: string; type: string }[] }>('GET', `/api/xref/sheets/${sheetId}/columns`),
 
   comments: (id: string, rowId: string) => request<Comment[]>('GET', `${s(id)}/rows/${rowId}/comments`),
   addComment: (id: string, rowId: string, body: string) => request<Comment>('POST', `${s(id)}/rows/${rowId}/comments`, { body }),

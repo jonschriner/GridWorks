@@ -910,6 +910,7 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
         <ColumnDialog
           column={columnDialog.column}
           columns={columns}
+          sheetId={sheetId}
           canEdit={perm.editColumns}
           onClose={() => setColumnDialog(null)}
           onSave={async (patch) => {
