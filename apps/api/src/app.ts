@@ -3,6 +3,7 @@ import type { AppContext } from './context.js';
 import { HttpError } from './errors.js';
 import { collabRoutes } from './routes/collab.js';
 import { filterRoutes } from './routes/filters.js';
+import { viewRoutes } from './routes/views.js';
 import { formRoutes, type FormRouteOptions } from './routes/forms.js';
 import { formattingRoutes } from './routes/formatting.js';
 import { importExportRoutes } from './routes/importExport.js';
@@ -71,6 +72,7 @@ export async function buildApp(ctx: AppContext, opts: BuildOptions = {}): Promis
   shareRoutes(app, ctx);
   collabRoutes(app, ctx);
   filterRoutes(app, ctx);
+  viewRoutes(app, ctx);
   updateRequestRoutes(app, ctx);
   formRoutes(app, ctx, opts.forms);
   automationRoutes(app, ctx);

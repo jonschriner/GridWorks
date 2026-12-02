@@ -403,3 +403,10 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .topnav { display: flex; gap: 14px; margin-left: 24px; }
 .topnav a { color: #fff; text-decoration: none; opacity: .85; }
 .topnav a:hover { opacity: 1; text-decoration: underline; }
+
+/* Saved views */
+.view-modified { color: #b45309; font-weight: 500; }
+.view-default { color: #d97706; }
+.view-form { display: flex; flex-direction: column; gap: 10px; min-width: 320px; }
+.view-form label:not(.menu-check) { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.view-form .menu-check { padding: 0; }

@@ -26,10 +26,12 @@ interface HeaderMenuProps {
   onEdit: () => void;
   onFreeze: () => void;
   onHide: () => void;
+  /** Only while a saved view is open: reorder columns for that view without touching the sheet. */
+  onMoveInView?: (dir: -1 | 1) => void;
   onClose: () => void;
 }
 
-export function ColumnHeaderMenu({ column, anchor, isFreezeEdge, canHide, onEdit, onFreeze, onHide, onClose }: HeaderMenuProps) {
+export function ColumnHeaderMenu({ column, anchor, isFreezeEdge, canHide, onEdit, onFreeze, onHide, onMoveInView, onClose }: HeaderMenuProps) {
   const root = useRef<HTMLDivElement>(null);
   useDismiss(true, onClose, root);
   const run = (fn: () => void) => () => {
@@ -48,6 +50,16 @@ export function ColumnHeaderMenu({ column, anchor, isFreezeEdge, canHide, onEdit
       <button role="menuitem" onClick={run(onHide)} disabled={!canHide}>
         Hide column
       </button>
+      {onMoveInView && (
+        <>
+          <button role="menuitem" onClick={run(() => onMoveInView(-1))}>
+            Move left (this view)
+          </button>
+          <button role="menuitem" onClick={run(() => onMoveInView(1))}>
+            Move right (this view)
+          </button>
+        </>
+      )}
     </div>
   );
 }

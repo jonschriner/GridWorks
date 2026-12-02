@@ -216,6 +216,9 @@ POST   /api/sheets/:id/rows/:rowId/move {parentId, index}
 POST   /api/sheets/:id/sort {keys}               permanent sort (editor+), siblings only, max 3 keys
 GET|POST /api/sheets/:id/filters                  saved filters: shared + your own; shared needs editor+
 PATCH|DELETE /api/sheets/:id/filters/:filterId
+GET|POST /api/sheets/:id/views                      saved views + your default; shared needs editor+
+GET|PATCH|DELETE /api/sheets/:id/views/:viewId
+PUT /api/sheets/:id/views/default                   { viewId | null } your own default view
 GET    /api/sheets/:id/history?rowId=&columnId=
 GET|POST /api/sheets/:id/rows/:rowId/comments    DELETE /api/sheets/:id/comments/:cid
 GET    /api/sheets/:id/rows/:rowId/attachments
@@ -357,6 +360,16 @@ Sizing context: the Smartsheet source held 37 reports and 2 dashboards, so both 
 **API:** `GET/POST /api/reports`, `GET /api/reports/source-catalog`, `POST /api/reports/preview`, `GET/PATCH/DELETE /api/reports/:id`, `GET /api/reports/:id/data`, `GET /api/reports/:id/export`, `PATCH /api/reports/:id/rows/:rowId`; the same shape under `/api/dashboards` (`/data` returns data per widget id, `/preview` evaluates an unsaved definition); `/api/{reports|dashboards}/:id/shares`. **Code:** `packages/shared/src/{aggregate,reports,dashboard}.ts`, `apps/api/src/services/{assets,reports,dashboards}.ts`, routes `reports.ts`, `dashboards.ts`, `assetShares.ts`, migration `008_reports.sql`, web `pages/{AssetList,ReportPage,ReportBuilder,DashboardPage}.tsx`.
 
 ---
+
+## Saved views
+
+The **Views** menu in the sheet toolbar saves the current layout under a name: filter, sort (up to 3 keys), hidden and frozen columns, column order, grid/Gantt/card mode and, optionally, which rows are collapsed. *Save current layout as view…*, *Update view*, *Save as new view…*, *Rename…*, *Delete view*, *Set as my default*, *Copy link to view* and *Discard changes* are all in the menu; the button shows **• modified** whenever the screen differs from the active view.
+
+- **Personal vs shared.** Any viewer can keep personal views. Shared views need editor or above; the owner or a sheet admin can change or delete a shared view, and only the owner can change whether it is shared. Another user's personal view is a 404. Each user has at most one default view per sheet (stored per user; applied on open when there is no `?view=`).
+- **Deep link.** `/sheets/<id>?view=<viewId>` opens the sheet with that view applied (precedence: `?view` → your default → the view you last used). The URL follows the active view. A link to a view you cannot see shows a notice.
+- **Display state only.** A view stores no data and grants nothing: every endpoint requires access to the sheet, views are scoped to one sheet, and saving rejects column ids from other sheets. Applying a view never writes sheet settings; column layout is held in the browser (`gridworks.viewcols.*`) while a view is open, and filter/sort reuse the existing localStorage keys, so the Filter menu and Sort dialog keep working and simply mark the view modified. *Move left/right (this view)* in a column header menu reorders columns for the open view only.
+- **Deleted columns.** Stored views are never rewritten when a column is deleted. When applied, references to missing columns are skipped (with a notice), and they never count as a modification.
+- **Code:** `packages/shared/src/views.ts` (validate, reconcile, diff), `apps/api/src/routes/views.ts`, migration `009_views.sql` (`sheet_views`, `sheet_view_defaults`), web `components/ViewsMenu.tsx` and `views/useSheetViews.ts`.
 
 ## Automations
 

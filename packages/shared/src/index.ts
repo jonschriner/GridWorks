@@ -20,3 +20,4 @@ export * from './realtime.js';
 export * from './aggregate.js';
 export * from './reports.js';
 export * from './dashboard.js';
+export * from './views.js';

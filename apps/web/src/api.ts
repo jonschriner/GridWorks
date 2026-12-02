@@ -23,6 +23,9 @@ import type {
   NotificationPreference,  Role,
   Row,
   SavedFilter,
+  SavedView,
+  SheetViews,
+  ViewState,
   Share,
   Sheet,
   SheetPayload,
@@ -210,6 +213,12 @@ export const api = {
   updateFilter: (id: string, filterId: string, patch: { name?: string; shared?: boolean; definition?: FilterDefinition }) =>
     request<SavedFilter>('PATCH', `${s(id)}/filters/${filterId}`, patch),
   deleteFilter: (id: string, filterId: string) => request('DELETE', `${s(id)}/filters/${filterId}`),
+  views: (id: string) => request<SheetViews>('GET', `${s(id)}/views`),
+  createView: (id: string, body: { name: string; shared: boolean; state: ViewState }) => request<SavedView>('POST', `${s(id)}/views`, body),
+  updateView: (id: string, viewId: string, patch: { name?: string; shared?: boolean; state?: ViewState }) =>
+    request<SavedView>('PATCH', `${s(id)}/views/${viewId}`, patch),
+  deleteView: (id: string, viewId: string) => request('DELETE', `${s(id)}/views/${viewId}`),
+  setDefaultView: (id: string, viewId: string | null) => request<{ defaultViewId: string | null }>('PUT', `${s(id)}/views/default`, { viewId }),
 
   addCfRule: (id: string, rule: CfRuleDefinition) => request<{ rule: CfRule; rules: CfRule[] }>('POST', `${s(id)}/cf-rules`, rule),
   updateCfRule: (id: string, ruleId: string, patch: Partial<CfRuleDefinition>) => request<{ rule: CfRule; rules: CfRule[] }>('PATCH', `${s(id)}/cf-rules/${ruleId}`, patch),

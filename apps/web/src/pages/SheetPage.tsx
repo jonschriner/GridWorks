@@ -12,6 +12,7 @@ import {
   HistoryStack,
   localDayKey,
   MAX_FROZEN_COLUMNS,
+  orderColumns,
   parseFilterDefinition,
   parseTsv,
   planClear,
@@ -50,8 +51,11 @@ import {
   type SheetSettings,
   type SortKey,
   type StylePatch,
+  type ViewState,
 } from '@gridworks/shared';
 import { api, type Contact, type FormatPatch } from '../api';
+import { ViewsMenu } from '../components/ViewsMenu';
+import { useSheetViews } from '../views/useSheetViews';
 import { AutomationDialog } from '../components/AutomationDialog';
 import { CardView } from '../components/CardView';
 import { ColumnDialog } from '../components/ColumnDialog';
@@ -83,6 +87,21 @@ interface ActiveFilter {
   savedId: string | null;
   name: string;
   definition: FilterDefinition;
+}
+
+/** Column layout owned by the active saved view; it replaces the sheet's own settings while a view is open. */
+interface ColOverride {
+  frozenColumns: number;
+  hiddenColumns: string[];
+  columnOrder: string[];
+}
+
+function parseColOverride(raw: unknown): ColOverride | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const o = raw as Partial<ColOverride>;
+  const ids = (v: unknown) => Array.isArray(v) && v.every((x) => typeof x === 'string');
+  if (!ids(o.hiddenColumns) || !ids(o.columnOrder) || typeof o.frozenColumns !== 'number') return null;
+  return { frozenColumns: o.frozenColumns, hiddenColumns: o.hiddenColumns!, columnOrder: o.columnOrder! };
 }
 
 const NO_FINDS: Map<string, Set<string>> = new Map();
@@ -130,6 +149,13 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
   const colViewKey = `gridworks.cols.${me.email}.${sheetId}`;
   const [localView, setLocalView] = useState<{ frozenColumns?: number; hiddenColumns?: string[] }>(() => readStored(colViewKey, (o) => (typeof o === 'object' && o !== null ? (o as { frozenColumns?: number; hiddenColumns?: string[] }) : null)) ?? {});
   const [colMenu, setColMenu] = useState<{ colId: string; anchor: DOMRect } | null>(null);
+  const overrideKey = `gridworks.viewcols.${me.email}.${sheetId}`;
+  const [colOverride, setColOverrideState] = useState<ColOverride | null>(() => readStored(overrideKey, parseColOverride));
+  const setColOverride = (next: ColOverride | null) => {
+    setColOverrideState(next);
+    if (next) localStorage.setItem(overrideKey, JSON.stringify(next));
+    else localStorage.removeItem(overrideKey);
+  };
   const [panel, setPanel] = useState<'row' | 'summary' | null>(null);
   const [panelRowId, setPanelRowId] = useState<string | null>(null);
   const [columnDialog, setColumnDialog] = useState<{ column: Column | null } | null>(null);
@@ -330,10 +356,55 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
   };
 
   const settings = data?.sheet.settings;
-  const effView = perm.editCells ? { frozenColumns: settings?.frozenColumns, hiddenColumns: settings?.hiddenColumns } : { frozenColumns: localView.frozenColumns ?? settings?.frozenColumns, hiddenColumns: localView.hiddenColumns ?? settings?.hiddenColumns };
-  const colView = useMemo(() => resolveColumnView(columns, effView.frozenColumns, effView.hiddenColumns), [columns, effView.frozenColumns, effView.hiddenColumns]);
+  const effView = colOverride
+    ? { frozenColumns: colOverride.frozenColumns, hiddenColumns: colOverride.hiddenColumns }
+    : perm.editCells
+      ? { frozenColumns: settings?.frozenColumns, hiddenColumns: settings?.hiddenColumns }
+      : { frozenColumns: localView.frozenColumns ?? settings?.frozenColumns, hiddenColumns: localView.hiddenColumns ?? settings?.hiddenColumns };
+  const ocols = useMemo(() => orderColumns(columns, colOverride?.columnOrder ?? []), [columns, colOverride?.columnOrder]);
+  const colView = useMemo(() => resolveColumnView(ocols, effView.frozenColumns, effView.hiddenColumns), [ocols, effView.frozenColumns, effView.hiddenColumns]);
   const vcols = colView.visible;
   const vcolIndex = useMemo(() => new Map(vcols.map((c, i) => [c.id, i])), [vcols]);
+
+  const currentViewState = useMemo<ViewState>(
+    () => ({
+      mode: view,
+      filter: activeFilter?.definition ?? null,
+      sort: activeSort,
+      hiddenColumns: effView.hiddenColumns ?? [],
+      columnOrder: colOverride?.columnOrder ?? [],
+      frozenColumns: effView.frozenColumns ?? 0,
+      collapsedRowIds: [...collapsed],
+    }),
+    [view, activeFilter, activeSort, effView.hiddenColumns, effView.frozenColumns, colOverride?.columnOrder, collapsed],
+  );
+  const parentIds = useMemo(() => new Set(rows.flatMap((r) => (r.parentId ? [r.parentId] : []))), [rows]);
+  const savedViews = useSheetViews({
+    sheetId,
+    email: me.email,
+    ready: data !== null,
+    columns,
+    parentIds,
+    current: currentViewState,
+    notify: flash,
+    apply: (s, v) => {
+      setView(s.mode);
+      setActiveFilter(s.filter ? { savedId: null, name: v.name, definition: s.filter } : null);
+      changeSort(s.sort);
+      setColOverride({ frozenColumns: s.frozenColumns, hiddenColumns: s.hiddenColumns, columnOrder: s.columnOrder });
+      if (s.collapsedRowIds) setCollapsed(new Set(s.collapsedRowIds));
+    },
+    reset: () => {
+      setView('grid');
+      setActiveFilter(null);
+      changeSort([]);
+      setColOverride(null);
+    },
+  });
+  // A column layout only belongs to an open view; drop a leftover one (e.g. the view was deleted).
+  useEffect(() => {
+    if (savedViews.loaded && !savedViews.active && colOverride) setColOverride(null);
+  }, [savedViews.loaded, savedViews.active]);
 
   const selectedRow = rows.find((r) => r.id === selected?.rowId) ?? null;
   const selectedCol = columns.find((c) => c.id === selected?.colId) ?? null;
@@ -589,7 +660,8 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
   };
 
   const updateView = (patch: { frozenColumns?: number; hiddenColumns?: string[] }) => {
-    if (perm.editCells) saveSettings(patch);
+    if (colOverride) setColOverride({ ...colOverride, ...patch });
+    else if (perm.editCells) saveSettings(patch);
     else
       setLocalView((v) => {
         const n = { ...v, ...patch };
@@ -600,8 +672,17 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
   const hiddenSet = new Set(effView.hiddenColumns ?? []);
   const toggleHidden = (id: string, hide: boolean) => updateView({ hiddenColumns: hide ? [...hiddenSet, id] : [...hiddenSet].filter((x) => x !== id) });
   const freezeUpTo = (colId: string) => {
-    const n = columns.findIndex((c) => c.id === colId) + 1;
+    const n = ocols.findIndex((c) => c.id === colId) + 1;
     updateView({ frozenColumns: (effView.frozenColumns ?? 0) === n ? 0 : Math.min(n, MAX_FROZEN_COLUMNS) });
+  };
+  const moveInView = (colId: string, dir: -1 | 1) => {
+    if (!colOverride) return;
+    const ids = ocols.map((c) => c.id);
+    const i = ids.indexOf(colId);
+    const j = i + dir;
+    if (i < 0 || j < 0 || j >= ids.length) return;
+    [ids[i], ids[j]] = [ids[j], ids[i]];
+    setColOverride({ ...colOverride, columnOrder: ids });
   };
 
   const openRow = (rowId: string) => {
@@ -681,6 +762,7 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
       </div>
 
       <div className="view-controls">
+        <ViewsMenu views={savedViews} meEmail={me.email} canShare={perm.editCells} isAdmin={perm.share} onMessage={flash} />
         <FilterMenu
           filters={savedFilters}
           activeId={activeFilter?.savedId ?? null}
@@ -707,9 +789,9 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
         />
         {view === 'grid' && (
           <HiddenColumnsMenu
-            columns={columns}
+            columns={ocols}
             hidden={hiddenSet}
-            scopeLabel={perm.editCells ? 'saved for everyone' : 'only for you'}
+            scopeLabel={colOverride ? 'saved with the view' : perm.editCells ? 'saved for everyone' : 'only for you'}
             onToggle={toggleHidden}
             onShowAll={() => updateView({ hiddenColumns: [] })}
           />
@@ -950,11 +1032,12 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
           column={columns.find((c) => c.id === colMenu.colId)!}
           anchor={colMenu.anchor}
           frozen={colView.frozenIds.has(colMenu.colId)}
-          isFreezeEdge={(effView.frozenColumns ?? 0) === columns.findIndex((c) => c.id === colMenu.colId) + 1}
+          isFreezeEdge={(effView.frozenColumns ?? 0) === ocols.findIndex((c) => c.id === colMenu.colId) + 1}
           canHide={!columns.find((c) => c.id === colMenu.colId)!.isPrimary}
           onEdit={() => setColumnDialog({ column: columns.find((c) => c.id === colMenu.colId) ?? null })}
           onFreeze={() => freezeUpTo(colMenu.colId)}
           onHide={() => toggleHidden(colMenu.colId, true)}
+          onMoveInView={colOverride ? (dir) => moveInView(colMenu.colId, dir) : undefined}
           onClose={() => setColMenu(null)}
         />
       )}
