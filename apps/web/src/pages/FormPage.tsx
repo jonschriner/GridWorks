@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { FORM_LIMITS, formDefaults, isFormInput, visibleFormElements, type FormInput, type FormSubmission, type FormValue, type FormValues, type PublicForm } from '@gridworks/shared';
+import { FORM_LIMITS, formDefaults, isFormInput, visibleFormElements, type FormInput, type FormReceipt, type FormSubmission, type FormValue, type FormValues, type PublicForm } from '@gridworks/shared';
 import { api, ApiError } from '../api';
 import { createAuthClient, type AuthClient } from '../auth';
 import { loadRuntimeConfig, PRODUCT_NAME } from '../config';
@@ -41,18 +41,17 @@ export function FormPage({ token }: { token: string }) {
   </main></div>;
 }
 
-type Receipt = { confirmation: string; redirectUrl?: string; copy?: string };
-
-export function IntakeForm({ form, onSubmit }: { form: PublicForm; onSubmit?: (data: FormSubmission) => Promise<Receipt> }) {
+export function IntakeForm({ form, onSubmit }: { form: PublicForm; onSubmit?: (data: FormSubmission) => Promise<FormReceipt> }) {
   const [values, setValues] = useState<FormValues>(() => formDefaults(form.definition));
   const [files, setFiles] = useState<Record<string, File[]>>({});
   const [website, setWebsite] = useState('');
   const [captcha, setCaptcha] = useState('');
   const [attempt, setAttempt] = useState(0);
+  const [formGeneration, setFormGeneration] = useState(0);
   const [copy, setCopy] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [receipt, setReceipt] = useState<Receipt | null>(null);
+  const [receipt, setReceipt] = useState<FormReceipt | null>(null);
   const errorRef = useRef<HTMLParagraphElement>(null);
   const receiptRef = useRef<HTMLHeadingElement>(null);
   const visible = visibleFormElements(form.definition, values);
@@ -82,23 +81,38 @@ export function IntakeForm({ form, onSubmit }: { form: PublicForm; onSubmit?: (d
         files: Object.fromEntries(await Promise.all(selected.map(async ([id, files]) => [id, await Promise.all(files.map(encodeFile))]))),
         website, copy, captchaResponse: captcha || undefined,
       };
-      setReceipt(await onSubmit(data));
+      const saved = await onSubmit(data);
+      if (saved.reloadAfterSubmit) {
+        setValues(formDefaults(form.definition));
+        setFiles({});
+        setCopy(false);
+        setWebsite('');
+        setCaptcha('');
+        setAttempt((n) => n + 1);
+        setFormGeneration((n) => n + 1);
+      }
+      setReceipt(saved);
     } catch (e) {
       setError(errMessage(e));
       setCaptcha('');
       setAttempt((n) => n + 1);
     } finally { setBusy(false); }
   }
-  if (receipt) return <section>
+  if (receipt && !receipt.reloadAfterSubmit) return <section>
     <h1 tabIndex={-1} ref={receiptRef}>Response submitted</h1>
     <p className="intake-text">{receipt.confirmation}</p>
     {receipt.copy !== undefined && <button type="button" onClick={() => downloadCopy(receipt.copy ?? '')}>Download my response</button>}
     {receipt.redirectUrl && <p>{receipt.copy === undefined && 'Redirecting shortly. '}<a href={receipt.redirectUrl} rel="noreferrer">Continue now</a></p>}
   </section>;
   return <section>
+    {receipt?.reloadAfterSubmit && <div>
+      <h2 tabIndex={-1} ref={receiptRef}>Response submitted</h2>
+      <p className="intake-text">{receipt.confirmation}</p>
+      {receipt.copy !== undefined && <button type="button" onClick={() => downloadCopy(receipt.copy ?? '')}>Download my response</button>}
+    </div>}
     <h1>{form.name}</h1>
     <p className="muted small">Required fields are marked with an asterisk (*).</p>
-    <form onSubmit={submit} className="intake-form">
+    <form key={formGeneration} onSubmit={submit} className="intake-form">
       {form.definition.elements.filter((field) => visible.has(field.id)).map((field) => {
         if (field.kind === 'divider') return <hr key={field.id} />;
         if (field.kind === 'heading' || field.kind === 'description') return <div key={field.id} className="intake-text">

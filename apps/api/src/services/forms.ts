@@ -126,9 +126,12 @@ export function parseFormDraft(value: unknown, columns: Column[]): FormDraft {
     };
   });
   if (!formLogicOrder({ elements, rules })) throw badRequest('Rules cannot depend on themselves, directly or indirectly.');
+  const reloadAfterSubmit = bool(settings.reloadAfterSubmit, 'reload after submission');
+  const submitterCopyMessage = settings.submitterCopyMessage === undefined ? undefined : str(settings.submitterCopyMessage, 'submitter copy message', FORM_LIMITS.text);
   const notificationEmail = settings.notificationEmail === undefined ? undefined : str(settings.notificationEmail, 'notification email', 254, true);
   if (notificationEmail && !FORM_EMAIL.test(notificationEmail)) throw badRequest('Enter a single valid notification email.');
   const redirectUrl = settings.redirectUrl === undefined ? undefined : str(settings.redirectUrl, 'redirect URL', 2000, true);
+  if (reloadAfterSubmit && redirectUrl) throw badRequest('Choose either reload or redirect after submission.');
   if (redirectUrl) {
     let parsed: URL;
     try { parsed = new URL(redirectUrl); } catch { throw badRequest('Use an absolute HTTPS redirect URL.'); }
@@ -137,15 +140,15 @@ export function parseFormDraft(value: unknown, columns: Column[]): FormDraft {
   return {
     name, active, definition: { elements, rules },
     settings: { access: enumValue(settings.access, ['public', 'internal'], 'access'),
-      confirmation: str(settings.confirmation, 'confirmation message', FORM_LIMITS.text, true), redirectUrl, notificationEmail,
+      confirmation: str(settings.confirmation, 'confirmation message', FORM_LIMITS.text, true), redirectUrl, notificationEmail, reloadAfterSubmit: reloadAfterSubmit || undefined, submitterCopyMessage,
       captcha: bool(settings.captcha, 'captcha'), submitterCopy: bool(settings.submitterCopy, 'submitter copy') },
   };
 }
 
 export function publicForm(form: FormDraft, captchaSiteKey?: string): PublicForm {
-  const { access, confirmation, redirectUrl, captcha, submitterCopy } = form.settings;
+  const { access, confirmation, redirectUrl, reloadAfterSubmit, captcha, submitterCopy } = form.settings;
   return {
-    name: form.name, settings: { access, confirmation, redirectUrl, captcha, submitterCopy },
+    name: form.name, settings: { access, confirmation, redirectUrl, reloadAfterSubmit, captcha, submitterCopy },
     captchaSiteKey: captcha ? captchaSiteKey : undefined,
     definition: { rules: form.definition.rules, elements: form.definition.elements.map((e) => {
       const base = { id: e.id, label: e.label, description: e.description, kind: e.kind };

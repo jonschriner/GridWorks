@@ -217,13 +217,16 @@ export function formRoutes(app: FastifyInstance, ctx: AppContext, options: FormR
     const { f, answers, copy } = saved;
     const text = answers.join('\n').slice(0, 40_000);
     const subject = 'Form submission: ' + f.name.replace(/[\r\n]+/g, ' ');
-    const recipients = new Set([f.settings.notificationEmail, f.settings.submitterCopy && copy ? user?.email : undefined]);
-    for (const to of recipients) if (to) {
-      try { await ctx.email.send({ to, subject, text }); }
+    const wantsCopy = f.settings.submitterCopy && copy;
+    const copyText = f.settings.submitterCopyMessage ? f.settings.submitterCopyMessage + '\n\n' + text : text;
+    async function send(to: string, body: string) {
+      try { await ctx.email.send({ to, subject, text: body }); }
       catch { req.log.warn({ formId: f.id }, 'form email delivery failed after submission'); }
     }
+    if (f.settings.notificationEmail && (!wantsCopy || f.settings.notificationEmail !== user?.email)) await send(f.settings.notificationEmail, text);
+    if (wantsCopy && user) await send(user.email, copyText);
     return reply.code(201).send({ confirmation: f.settings.confirmation, redirectUrl: f.settings.redirectUrl,
-      copy: f.settings.submitterCopy && copy && !user ? text : undefined });
+      reloadAfterSubmit: f.settings.reloadAfterSubmit, copy: wantsCopy && !user ? copyText : undefined });
   });
 }
 

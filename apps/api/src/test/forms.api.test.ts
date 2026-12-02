@@ -100,6 +100,23 @@ describe('form intake API', () => {
     assert.equal((await env.as(SAM).get(collection + '/' + f.id)).statusCode, 404);
   });
 
+  it('returns reload receipts and includes copy text only when requested', async () => {
+    const draft = seed();
+    draft.settings.reloadAfterSubmit = true;
+    draft.settings.submitterCopyMessage = 'Copy header';
+    const { path } = await create(draft);
+    const page = await env.as(null).get(path);
+    assert.equal(page.json<PublicForm>().settings.reloadAfterSubmit, true);
+    assert.ok(!page.body.includes('Copy header'));
+    const answer = { values: { name: 'Response' } };
+    const noCopy = await env.as(null).post(path, answer);
+    assert.equal(noCopy.statusCode, 201);
+    assert.equal(noCopy.json<{ copy?: string }>().copy, undefined);
+    const withCopy = await env.as(null).post(path, { ...answer, copy: true });
+    assert.equal(withCopy.statusCode, 201);
+    assert.deepEqual(withCopy.json<{ copy: string; reloadAfterSubmit: boolean }>().copy, 'Copy header\n\nName: Response');
+  });
+
   it('blocks cyclic rules and insecure redirects; applies rate limits before parsing public bodies', async () => {
     const cyclic = seed();
     cyclic.definition.rules[0].targets.push('name');

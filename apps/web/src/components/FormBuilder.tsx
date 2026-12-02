@@ -154,10 +154,14 @@ export function FormBuilder({ sheetId, columns, onClose }: { sheetId: string; co
         <label className="form-check"><input type="checkbox" checked={draft.active} onChange={(e) => update({ active: e.target.checked })} /> Active (accept responses)</label>
         <label className="field"><span>Who can fill out this form?</span><select value={draft.settings.access} onChange={(e) => update({ settings: { ...draft.settings, access: e.target.value === 'internal' ? 'internal' : 'public' } })}><option value="public">Anyone with the link</option><option value="internal">Signed-in HDR staff</option></select></label>
         <label className="field"><span>Confirmation message</span><textarea rows={3} value={draft.settings.confirmation} onChange={(e) => update({ settings: { ...draft.settings, confirmation: e.target.value } })} /></label>
-        <label className="field"><span>Redirect URL after submission (optional)</span><input value={draft.settings.redirectUrl ?? ''} placeholder="https://" onChange={(e) => update({ settings: { ...draft.settings, redirectUrl: e.target.value.trim() || undefined } })} /></label>
+        <label className="form-check"><input type="checkbox" checked={!!draft.settings.reloadAfterSubmit}
+          onChange={(e) => update({ settings: { ...draft.settings, reloadAfterSubmit: e.target.checked, redirectUrl: e.target.checked ? undefined : draft.settings.redirectUrl } })} /> Reload the form after submission</label>
+        <label className="field"><span>Redirect URL after submission (optional)</span><input disabled={!!draft.settings.reloadAfterSubmit} value={draft.settings.redirectUrl ?? ''} placeholder="https://" onChange={(e) => update({ settings: { ...draft.settings, redirectUrl: e.target.value.trim() || undefined } })} /></label>
         <label className="field"><span>Notify this email on each submission (optional)</span><input type="email" value={draft.settings.notificationEmail ?? ''} onChange={(e) => update({ settings: { ...draft.settings, notificationEmail: e.target.value.trim() || undefined } })} /></label>
         <label className="form-check"><input type="checkbox" checked={draft.settings.captcha} onChange={(e) => update({ settings: { ...draft.settings, captcha: e.target.checked } })} /> Require CAPTCHA (server setup required)</label>
         <label className="form-check"><input type="checkbox" checked={draft.settings.submitterCopy} onChange={(e) => update({ settings: { ...draft.settings, submitterCopy: e.target.checked } })} /> Offer submitters a copy</label>
+        {draft.settings.submitterCopy && <label className="field"><span>Message to include with the response copy (optional)</span><textarea rows={3}
+          value={draft.settings.submitterCopyMessage ?? ''} onChange={(e) => update({ settings: { ...draft.settings, submitterCopyMessage: e.target.value || undefined } })} /></label>}
         {activeForm?.active && <label className="field"><span>Share link</span><input readOnly value={activeForm.shareUrl} onFocus={(e) => e.target.select()} /></label>}
         {id && <button className="danger" onClick={() => void remove()}>Delete form</button>}
       </section>}

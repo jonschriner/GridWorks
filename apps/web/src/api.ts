@@ -8,6 +8,7 @@ import type {
   Comment,
   FormDraft,
   FormRecord,
+  FormReceipt,
   FormSubmission,
   PublicForm,
   Me,
@@ -92,7 +93,7 @@ export const api = {
   publicForm: (token: string, headers: Record<string, string> = {}) =>
     request<PublicForm>('GET', '/api/public/forms/' + encodeURIComponent(token), undefined, { headers }),
   submitForm: (token: string, data: FormSubmission, headers: Record<string, string> = {}) =>
-    request<{ confirmation: string; redirectUrl?: string; copy?: string }>('POST', '/api/public/forms/' + encodeURIComponent(token), data, { headers }),
+    request<FormReceipt>('POST', '/api/public/forms/' + encodeURIComponent(token), data, { headers }),
   me: () => request<Me>('GET', '/api/me'),
   devUsers: () => request<DevUser[]>('GET', '/api/dev/users', undefined, { auth: false }),
 

@@ -23,12 +23,13 @@ export interface FormCondition { fieldId: string; operator: FormOperator; value?
 export interface FormRule { match: 'all' | 'any'; conditions: FormCondition[]; action: 'show' | 'hide'; targets: string[] }
 export interface PublicFormDefinition { elements: PublicFormElement[]; rules: FormRule[] }
 export interface FormDefinition extends PublicFormDefinition { elements: FormElement[] }
-export interface PublicFormSettings { access: 'public' | 'internal'; confirmation: string; redirectUrl?: string; captcha: boolean; submitterCopy: boolean }
-export interface FormSettings extends PublicFormSettings { notificationEmail?: string }
+export interface PublicFormSettings { access: 'public' | 'internal'; confirmation: string; reloadAfterSubmit?: boolean; redirectUrl?: string; captcha: boolean; submitterCopy: boolean }
+export interface FormSettings extends PublicFormSettings { notificationEmail?: string; submitterCopyMessage?: string }
 export interface FormDraft { name: string; definition: FormDefinition; active: boolean; settings: FormSettings }
 export interface FormRecord extends FormDraft { id: string; shareUrl: string }
 export interface PublicForm { name: string; definition: PublicFormDefinition; settings: PublicFormSettings; captchaSiteKey?: string }
 export interface FormFile { name: string; data: string }
+export interface FormReceipt { confirmation: string; redirectUrl?: string; reloadAfterSubmit?: boolean; copy?: string }
 export interface FormSubmission { values: FormValues; files?: Record<string, FormFile[]>; website?: string; captchaResponse?: string; copy?: boolean }
 
 export const FORM_LIMITS = { elements: 250, rules: 500, conditions: 20, options: 4096, selections: 100, text: 10_000, files: 5, fileBytes: 2 * 1024 * 1024 } as const;
