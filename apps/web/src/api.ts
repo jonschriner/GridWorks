@@ -1,6 +1,9 @@
 import type {
   Attachment,
   AuditEntry,
+  AutomationDefinition,
+  AutomationRule,
+  AutomationRun,
   CellRaw,
   Column,
   ColumnOptions,
@@ -157,4 +160,11 @@ export const api = {
   publicUpdateRequest: (token: string) => request<PublicUpdateRequest>('GET', `/api/public/update-requests/${encodeURIComponent(token)}`, undefined, { auth: false }),
   submitUpdateRequest: (token: string, cells: Record<string, unknown>) =>
     request<{ ok: boolean; changed: number }>('POST', `/api/public/update-requests/${encodeURIComponent(token)}`, { cells }, { auth: false }),
+
+  automations: (id: string) => request<AutomationRule[]>('GET', `${s(id)}/automations`),
+  createAutomation: (id: string, body: { name: string; enabled: boolean; definition: AutomationDefinition }) => request<AutomationRule>('POST', `${s(id)}/automations`, body),
+  updateAutomation: (id: string, ruleId: string, patch: { name?: string; enabled?: boolean; definition?: AutomationDefinition }) =>
+    request<AutomationRule>('PATCH', `${s(id)}/automations/${ruleId}`, patch),
+  deleteAutomation: (id: string, ruleId: string) => request('DELETE', `${s(id)}/automations/${ruleId}`),
+  automationRuns: (id: string, ruleId: string) => request<AutomationRun[]>('GET', `${s(id)}/automations/${ruleId}/runs`),
 };

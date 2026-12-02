@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { can, type Column, type Me, type Row, type SheetPayload, type SheetSettings } from '@gridworks/shared';
 import { api, type Contact } from '../api';
+import { AutomationDialog } from '../components/AutomationDialog';
 import { CardView } from '../components/CardView';
 import { ColumnDialog } from '../components/ColumnDialog';
 import { GanttView } from '../components/GanttView';
@@ -24,6 +25,7 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
   const [panelRowId, setPanelRowId] = useState<string | null>(null);
   const [columnDialog, setColumnDialog] = useState<{ column: Column | null } | null>(null);
   const [sharing, setSharing] = useState(false);
+  const [automating, setAutomating] = useState(false);
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [formulaText, setFormulaText] = useState('');
   const [focusToken, setFocusToken] = useState(0);
@@ -205,6 +207,7 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
           ))}
         </div>
         <button onClick={() => setPanel(panel === 'summary' ? null : 'summary')}>Summary</button>
+        {perm.request && <button onClick={() => setAutomating(true)}>Automation</button>}
         <button className="primary" onClick={() => setSharing(true)}>
           Share
         </button>
@@ -391,6 +394,7 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
           }
         />
       )}
+      {automating && <AutomationDialog sheetId={sheetId} columns={data.columns} onClose={() => setAutomating(false)} />}
       {sharing && (
         <ShareDialog
           scope="sheet"
