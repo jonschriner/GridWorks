@@ -4,6 +4,7 @@ import { badRequest, forbidden, notFound } from '../errors.js';
 import { writeAudit, type AuditInput } from './audit.js';
 import { loadColumns, loadRawRows, normalizeCell } from './sheetData.js';
 import { updateRowCells } from './rowBatch.js';
+import { assertNoCrossSheetCycle } from './xrefs.js';
 
 export const nowIso = () => new Date().toISOString();
 
@@ -61,6 +62,8 @@ export async function updateCells(db: Db, opts: UpdateCellsOptions): Promise<Cel
         changes.map((c) => ({ sheetId: opts.sheetId, rowId: opts.rowId, columnId: c.columnId, action: 'cell.update', oldValue: c.from, newValue: c.to, userEmail: opts.userEmail, via: opts.via })),
       );
       await touchSheet(q, opts.sheetId);
+      const formulaCols = changes.filter((c) => typeof c.to === 'string' && c.to.startsWith('=') && c.to.includes('{')).map((c) => ({ columnId: c.columnId, rowId: opts.rowId }));
+      await assertNoCrossSheetCycle(q, opts.sheetId, formulaCols);
     }
     return changes;
   });
@@ -98,5 +101,10 @@ export async function bulkUpdateCells(
   await updateRowCells(q, opts.sheetId, writes, opts.userEmail);
   await writeAudit(q, audits);
   if (out.length) await touchSheet(q, opts.sheetId);
+  await assertNoCrossSheetCycle(
+    q,
+    opts.sheetId,
+    out.flatMap((o) => o.changes.filter((c) => typeof c.to === 'string' && c.to.startsWith('=') && c.to.includes('{')).map((c) => ({ columnId: c.columnId, rowId: o.rowId }))),
+  );
   return out;
 }

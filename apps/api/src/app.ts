@@ -12,6 +12,7 @@ import { sheetRoutes } from './routes/sheets.js';
 import { updateRequestRoutes } from './routes/updateRequests.js';
 import { automationRoutes } from './routes/automations.js';
 import { workspaceRoutes } from './routes/workspaces.js';
+import { xrefRoutes } from './routes/xrefs.js';
 import { staticHandler } from './static.js';
 
 const PUBLIC_PREFIXES = ['/api/health', '/api/config', '/api/public/', '/api/dev/users'];
@@ -69,6 +70,7 @@ export async function buildApp(ctx: AppContext, opts: BuildOptions = {}): Promis
   formRoutes(app, ctx, opts.forms);
   automationRoutes(app, ctx);
   importExportRoutes(app, ctx);
+  xrefRoutes(app, ctx);
 
   app.setNotFoundHandler(staticHandler(ctx.cfg.webDistDir));
   return app;

@@ -38,6 +38,7 @@ import { bulkUpdateCells, lockedError, updateCells, type BulkRowUpdate } from '.
 import { pruneRulesForColumn } from '../services/formatting.js';
 import { loadColumns, loadRawRows, loadRows, loadSheetPayload, loadSummaryFields, normalizeCell } from '../services/sheetData.js';
 import { insertRows, updatePlacements, type NewRow } from '../services/rowBatch.js';
+import { assertNoCrossSheetCycle, loadXRefs } from '../services/xrefs.js';
 import { body, currentUser, nowIso, params, query, requireString } from './util.js';
 
 type SheetParams = { sheetId: string };
@@ -45,6 +46,7 @@ type RowParams = SheetParams & { rowId: string };
 type ColParams = SheetParams & { columnId: string };
 
 const touch = (q: Queryable, sheetId: string) => q.query('UPDATE sheets SET updated_at = $2 WHERE id = $1', [sheetId, nowIso()]);
+const xrefNames = async (q: Queryable, sheetId: string) => (await loadXRefs(q, sheetId)).map((r) => r.name);
 
 const MAX_BULK_ROWS = 5000;
 const MAX_BULK_CELLS = 50_000;
@@ -172,7 +174,7 @@ export function sheetRoutes(app: FastifyInstance, ctx: AppContext) {
       let formula: string | null = null;
       if (type === 'formula') {
         formula = requireString(b.formula, 'formula', 2000);
-        const err = validateFormula(formula, [...cols.map((c) => c.name), name]);
+        const err = validateFormula(formula, [...cols.map((c) => c.name), name], await xrefNames(q, sheetId));
         if (err) throw badRequest(`Invalid formula: ${err}`);
       }
       let position = (cols.at(-1)?.position ?? 0) + 1024;
@@ -188,6 +190,7 @@ export function sheetRoutes(app: FastifyInstance, ctx: AppContext) {
       );
       await writeAudit(q, [{ sheetId, columnId: id, action: 'column.create', newValue: name, userEmail: user.email }]);
       await touch(q, sheetId);
+      if (formula) await assertNoCrossSheetCycle(q, sheetId, [{ columnId: id }]);
     });
     const columns = await loadColumns(db, sheetId);
     return reply.code(201).send({ column: columns.find((c) => c.id === id), columns, rows: await loadRows(db, sheetId, columns) });
@@ -228,7 +231,7 @@ export function sheetRoutes(app: FastifyInstance, ctx: AppContext) {
       }
       const names = cols.map((c) => (c.id === columnId ? next.name : c.name));
       if (next.formula) {
-        const err = validateFormula(next.formula, names);
+        const err = validateFormula(next.formula, names, await xrefNames(q, sheetId));
         if (err) throw badRequest(`Invalid formula: ${err}`);
       }
 
@@ -281,6 +284,7 @@ export function sheetRoutes(app: FastifyInstance, ctx: AppContext) {
       if (structural) {
         await writeAudit(q, [{ sheetId, columnId, action: 'column.update', oldValue: col.name, newValue: next.name, userEmail: user.email }]);
         await touch(q, sheetId);
+        if (next.formula && next.formula !== col.formula) await assertNoCrossSheetCycle(q, sheetId, [{ columnId }]);
       }
     });
     const columns = await loadColumns(db, sheetId);
