@@ -178,6 +178,30 @@ export function planShift(rows: TreeRow[], id: string, direction: -1 | 1): RowPl
   return planMove(rows, id, parentKey, target);
 }
 
+/**
+ * Drop the descendants of collapsed rows. `rows` may be a filtered subset; `tree` (default `rows`)
+ * supplies the full parent links so a collapsed grandparent still hides a match whose parent is filtered out.
+ */
+export function hideCollapsed<T extends { id: string; parentId: string | null }>(
+  rows: readonly T[],
+  collapsed: ReadonlySet<string>,
+  tree: readonly { id: string; parentId: string | null }[] = rows,
+): T[] {
+  if (collapsed.size === 0) return [...rows];
+  const parentOf = new Map(tree.map((r) => [r.id, r.parentId]));
+  const hidden = new Map<string, boolean>();
+  const isHidden = (id: string): boolean => {
+    const known = hidden.get(id);
+    if (known !== undefined) return known;
+    hidden.set(id, false); // guards against parent cycles
+    const parent = parentOf.get(id) ?? null;
+    const result = parent !== null && parentOf.has(parent) && (collapsed.has(parent) || isHidden(parent));
+    hidden.set(id, result);
+    return result;
+  };
+  return rows.filter((r) => !isHidden(r.id));
+}
+
 /** Apply placements to an in-memory list (useful for tests and optimistic UI). */
 export function applyPlacements<T extends TreeRow>(rows: T[], updates: RowPlacement[]): T[] {
   const byId = new Map(updates.map((u) => [u.id, u]));
