@@ -386,11 +386,25 @@ Everything else follows the requested stack: Node 20+, Fastify, `pg` with plain 
 - Formulas can't reference other sheets, and summary fields can't hold formulas.
 - Gantt has no dependencies or predecessors and no drag-to-reschedule.
 
+## Intake forms
+
+Internal editors and above can open **Forms** from a sheet toolbar. Add columns and layout elements, configure defaults and logic, and use **Preview** before enabling **Active** in Settings. Deactivating or deleting a form disables its link; deleting a form does not delete response rows. Staff-only links require workforce authentication but do not grant sheet access. Public links accept only new rows and grant no grid or publishing rights.
+
+- To enable Turnstile, configure both `FORM_TURNSTILE_SITE_KEY` and `FORM_TURNSTILE_SECRET`. The API also supports injecting a verifier and a rate limiter. Configure `TRUSTED_PROXY_CIDRS` only for trusted ingress. Rate limits are instance-local; use an ingress limit or shared limiter for multi-instance deployments. Redact form links in ingress logs as well as application logs.
+- Uploads are private row attachments, with at most five files and 2 MiB combined (or the configured attachment cap if lower). Apply malware scanning at the storage boundary before permitting downloads in deployments that require it. Public submitters can download a copy; staff can request it by email. A form can reset for another response after submission, and copies can include a custom plain-text message. Notification email is best-effort after the row commits. Use a production email driver to avoid console-logging answers.
+- Show targets start hidden; any matching Show rule reveals them unless a matching Hide rule wins. Hidden fields cannot trigger other rules. Cyclic dependencies are rejected. Multi-value responses are encoded in sheet cells as delimited text because native multi-value columns are not yet supported.
+
+### Import captured forms
+
+After loading sheet metadata and `import_artifacts`, build the API and run `node apps/api/dist/form-import-cli.js --dry-run` against the target database. Run without `--dry-run` to insert inactive drafts. Re-running does not replace existing forms. The CLI reports counts only, including duplicate rule captures and unresolved-rule reasons. Compare partial conversions with the source before activation. A rule needs identifiable source and target fields and typed condition values. A generic Heading or named divider without a matching captured identity, or a contact display name without an email address, is not guessed. Re-capture stable layout/column identities and contact values or map those rules manually in the builder. Historical submission counts and old share links are not imported.
+
+The sampled captures contain text and textarea (including generic `test1` and numeric `hashmark-icon`), single- and multi-select, radio and checkbox choices, standalone checkboxes, single- and multi-contact pickers, heading/description, divider, and uploads. The four observed operators were `is`, `is not blank`, `is any of`, and `has any of`; the only observed action was `show`. The builder additionally supports Hide and AND/OR rules. Ambiguous or unavailable mappings and unsupported settings are counted, not guessed.
+
 ## Next steps
 
 1. **Smartsheet API importer.** Map workspaces, sheets, columns (including formulas), the row hierarchy, contacts, comments, attachments and shares into this schema. Flag the 66 % of outside shares that had share/admin rights and down-map them to Editor. Do a dry run with a policy report first.
 2. **Automation rules engine** (when X changes → notify, request update, move/copy row, lock row, record date) on top of the audit stream.
-3. **Forms builder**, starting with the **31 published Smartsheet forms**: public or authenticated forms that append rows, with field mapping and an optional captcha.
+3. **Forms rollout.** Review imported drafts and replace links for the 31 published forms. See [Intake forms](#intake-forms).
 4. **Reports and dashboards:** cross-sheet reports, charts, and dashboard widgets including summary fields.
 5. **Conditional formatting** (row and cell rules) plus cell-level formats.
 6. **Row-level security** (e.g. externals see only rows assigned to them), optionally backed by Postgres RLS.

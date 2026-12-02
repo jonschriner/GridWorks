@@ -4,6 +4,7 @@ import { api, setAuthHeaderProvider } from './api';
 import { createAuthClient, type AuthClient } from './auth';
 import { UserSwitcher } from './components/UserSwitcher';
 import { loadRuntimeConfig, PRODUCT_NAME, type RuntimeConfig } from './config';
+import { FormPage } from './pages/FormPage';
 import { Home } from './pages/Home';
 import { SheetPage } from './pages/SheetPage';
 import { UpdateRequestPage } from './pages/UpdateRequestPage';
@@ -11,6 +12,8 @@ import { Link, usePath } from './router';
 
 export function App() {
   const path = usePath();
+  const formToken = /^\/forms\/([\w.-]+)$/.exec(path)?.[1];
+  if (formToken) return <FormPage key={formToken} token={formToken} />;
   const publicToken = /^\/u\/([^/]+)$/.exec(path)?.[1];
   if (publicToken) return <UpdateRequestPage token={decodeURIComponent(publicToken)} />;
   return <AuthedApp path={path} />;
