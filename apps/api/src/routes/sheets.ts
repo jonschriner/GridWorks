@@ -26,6 +26,7 @@ import { json, toJson, type Queryable } from '../db/index.js';
 import { badRequest, conflict, notFound } from '../errors.js';
 import { requireSheet } from '../services/access.js';
 import { listAudit, writeAudit } from '../services/audit.js';
+import { pruneRulesForColumn } from '../services/formatting.js';
 import { loadColumns, loadRawRows, loadRows, loadSheetPayload, loadSummaryFields, normalizeCell } from '../services/sheetData.js';
 import { body, currentUser, nowIso, params, query, requireString } from './util.js';
 
@@ -253,6 +254,7 @@ export function sheetRoutes(app: FastifyInstance, ctx: AppContext) {
       if (!col) throw notFound('Column not found');
       if (col.isPrimary) throw badRequest('The primary column cannot be deleted.');
       await q.query('DELETE FROM sheet_columns WHERE id = $1', [columnId]);
+      await pruneRulesForColumn(q, sheetId, columnId);
       for (const r of await loadRawRows(q, sheetId)) {
         if (columnId in r.cells) {
           const { [columnId]: _removed, ...rest } = r.cells;

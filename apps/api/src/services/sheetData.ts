@@ -14,6 +14,7 @@ import {
 } from '@gridworks/shared';
 import { bool, iso, json, jsonValue, num, type Queryable } from '../db/index.js';
 import { badRequest } from '../errors.js';
+import { loadCellFormats, loadCfRules } from './formatting.js';
 import type { SheetRecord } from './access.js';
 import { EMAIL_RE } from '../auth/index.js';
 
@@ -100,7 +101,9 @@ export async function loadSheetPayload(q: Queryable, sheet: SheetRecord, role: R
   const columns = await loadColumns(q, sheet.id);
   const rows = await loadRows(q, sheet.id, columns);
   const summaryFields = await loadSummaryFields(q, sheet.id);
-  return { sheet, role, userType, columns, rows, summaryFields };
+  const cfRules = await loadCfRules(q, sheet.id);
+  const cellFormats = await loadCellFormats(q, sheet.id);
+  return { sheet, role, userType, columns, rows, summaryFields, cfRules, cellFormats };
 }
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;

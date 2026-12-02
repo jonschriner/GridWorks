@@ -2,6 +2,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import type { AppContext } from './context.js';
 import { HttpError } from './errors.js';
 import { collabRoutes } from './routes/collab.js';
+import { formattingRoutes } from './routes/formatting.js';
 import { metaRoutes } from './routes/meta.js';
 import { shareRoutes } from './routes/shares.js';
 import { sheetRoutes } from './routes/sheets.js';
@@ -53,6 +54,7 @@ export async function buildApp(ctx: AppContext, opts: BuildOptions = {}): Promis
   metaRoutes(app, ctx);
   workspaceRoutes(app, ctx);
   sheetRoutes(app, ctx);
+  formattingRoutes(app, ctx);
   shareRoutes(app, ctx);
   collabRoutes(app, ctx);
   updateRequestRoutes(app, ctx);
