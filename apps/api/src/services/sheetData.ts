@@ -159,6 +159,8 @@ export function normalizeCell(
   opts: { lenientChoices?: boolean } = {},
 ): CellRaw {
   if (col.type === 'formula') throw badRequest(`"${col.name}" is a formula column and cannot be edited directly.`);
+  // Postgres JSON cannot store NUL characters
+  if (typeof value === 'string' && value.includes('\u0000')) value = value.replace(/\u0000/g, '');
   if (value === undefined || value === null || value === '') return null;
   if (typeof value === 'string' && value.startsWith('=') && value.length > 1 && col.type !== 'checkbox') {
     const err = validateFormula(value, columnNames);

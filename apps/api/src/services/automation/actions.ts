@@ -28,6 +28,7 @@ import { badRequest, forbidden, notFound } from '../../errors.js';
 import { requireSheet, type Access, type SheetRecord } from '../access.js';
 import { writeAudit } from '../audit.js';
 import { nowIso, touchSheet, updateCells } from '../cells.js';
+import { updatePlacements } from '../rowBatch.js';
 import { applySchedule } from '../schedule.js';
 import { loadColumns, loadRawRows, normalizeCell } from '../sheetData.js';
 import type { NotificationService } from '../notifications.js';
@@ -154,11 +155,7 @@ async function setLocked(locked: boolean, env: ActionEnv): Promise<ActionOutcome
 const treeRows = async (q: Queryable, sheetId: string): Promise<TreeRow[]> => (await loadRawRows(q, sheetId)).map((r) => ({ id: r.id, parentId: r.parentId, sortOrder: r.sortOrder }));
 
 async function applyPlacements(q: Queryable, sheetId: string, email: string, placements: { id: string; parentId: string | null; sortOrder: number }[], skipId?: string) {
-  const now = nowIso();
-  for (const p of placements) {
-    if (p.id === skipId) continue;
-    await q.query('UPDATE sheet_rows SET parent_id = $3, sort_order = $4, updated_at = $5, updated_by = $6 WHERE id = $1 AND sheet_id = $2', [p.id, sheetId, p.parentId, p.sortOrder, now, email]);
-  }
+  await updatePlacements(q, sheetId, skipId ? placements.filter((p) => p.id !== skipId) : placements, email);
 }
 
 /** Map cell values to another sheet's columns by (case-insensitive) name; returns what could not be carried over. */

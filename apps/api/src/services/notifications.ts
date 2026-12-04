@@ -41,6 +41,7 @@ export interface NotificationDeps {
 }
 
 const LIST_WINDOW = 200;
+const MAX_ASSIGNMENT_NOTIFICATIONS = 1000;
 const snippet = (s: string, n = 200) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 const oneLine = (s: string) => s.replace(/[\r\n]+/g, ' ').trim();
 
@@ -60,6 +61,8 @@ export class NotificationService {
     return bus.subscribe((events) => {
       const cells = events.filter((e) => e.action === 'cell.update' && e.columnId && e.rowId && typeof e.newValue === 'string' && e.newValue !== e.oldValue);
       if (!cells.length) return;
+      // Bulk writes (imports, large pastes) must not fan out a notification per row.
+      if (cells.length > MAX_ASSIGNMENT_NOTIFICATIONS) return;
       // Wait out the writer's transaction; the handler re-checks the stored value, so rolled-back writes are ignored.
       const t = setTimeout(() => {
         this.timers.delete(t);

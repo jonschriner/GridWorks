@@ -65,15 +65,12 @@ async function deleteRowsTx(q: Queryable, sheetId: string, rowIds: string[], use
   }
   const rows = raw.filter((r) => doomed.has(r.id));
   if (rows.some((r) => r.locked) && !canEditLocked) throw lockedError();
-  const depth = new Map(orderTree(tree).map((r) => [r.id, r.depth]));
-  const ids = rows.map((r) => r.id).sort((a, b) => (depth.get(b) ?? 0) - (depth.get(a) ?? 0));
-  const files: string[] = [];
-  for (const id of ids) {
-    const att = await q.query<{ storage_key: string }>('SELECT storage_key FROM attachments WHERE sheet_id = $1 AND row_id = $2', [sheetId, id]);
-    files.push(...att.map((f) => f.storage_key));
-    // Deepest first so self-referencing FKs never block.
-    await q.query('DELETE FROM sheet_rows WHERE id = $1 AND sheet_id = $2', [id, sheetId]);
-  }
+  const ids = rows.map((r) => r.id);
+  const att = ids.length
+    ? await q.query<{ storage_key: string }>('SELECT storage_key FROM attachments WHERE sheet_id = $1 AND row_id = ANY($2::text[])', [sheetId, ids])
+    : [];
+  const files = att.map((f) => f.storage_key);
+  if (ids.length) await q.query('DELETE FROM sheet_rows WHERE sheet_id = $1 AND id = ANY($2::text[])', [sheetId, ids]);
   await writeAudit(q, rows.map((r) => ({ sheetId, rowId: r.id, action: 'row.delete', oldValue: r.cells, userEmail: user.email })));
   await touch(q, sheetId);
   await applySchedule(q, { sheetId, userEmail: user.email, via: 'schedule', canEditLocked, structural: true });
@@ -102,18 +99,7 @@ async function treeRows(q: Queryable, sheetId: string): Promise<TreeRow[]> {
 }
 
 async function applyPlacements(q: Queryable, sheetId: string, user: AuthUser, placements: RowPlacement[], skipId?: string) {
-  const now = nowIso();
-  for (const p of placements) {
-    if (p.id === skipId) continue;
-    await q.query('UPDATE sheet_rows SET parent_id = $3, sort_order = $4, updated_at = $5, updated_by = $6 WHERE id = $1 AND sheet_id = $2', [
-      p.id,
-      sheetId,
-      p.parentId,
-      p.sortOrder,
-      now,
-      user.email,
-    ]);
-  }
+  await updatePlacements(q, sheetId, skipId ? placements.filter((p) => p.id !== skipId) : placements, user.email);
 }
 
 export function sheetRoutes(app: FastifyInstance, ctx: AppContext) {
@@ -556,15 +542,18 @@ export function sheetRoutes(app: FastifyInstance, ctx: AppContext) {
       await applySchedule(q, { sheetId, userEmail: user.email, via: 'schedule', canEditLocked, edits, structural: existingMoves.length > 0 || planned.some((n) => n.position !== 'bottom') });
       return { changed, added };
     });
-    for (const c of result.changed) await ctx.automations.dispatch({ sheetId, rowId: c.rowId, kind: 'changed', changes: c.changes, actor: user.email });
-    for (const a of result.added) {
-      await ctx.automations.dispatch({ sheetId, rowId: a.rowId, kind: 'added', changes: Object.entries(a.cells).map(([columnId, to]) => ({ columnId, from: null, to })), actor: user.email });
+    if (result.changed.length + result.added.length > 0 && (await ctx.automations.hasRowRules(sheetId))) {
+      for (const c of result.changed) await ctx.automations.dispatch({ sheetId, rowId: c.rowId, kind: 'changed', changes: c.changes, actor: user.email });
+      for (const a of result.added) {
+        await ctx.automations.dispatch({ sheetId, rowId: a.rowId, kind: 'added', changes: Object.entries(a.cells).map(([columnId, to]) => ({ columnId, from: null, to })), actor: user.email });
+      }
     }
     const delta = !planned.length && query<{ delta?: string }>(req).delta === '1'
       ? await loadRowsDelta(db, sheetId, { since, editedRowIds: result.changed.map((c) => c.rowId), editedColumnIds: [...new Set(result.changed.flatMap((c) => c.changes.map((x) => x.columnId)))] })
       : null;
     const changedCells = result.changed.reduce((n, c) => n + c.changes.length, 0);
     if (delta) return { delta, createdRowIds: [], changedCells };
+    
     return {
       rows: await loadRows(db, sheetId),
       createdRowIds: result.added.map((a) => a.rowId),

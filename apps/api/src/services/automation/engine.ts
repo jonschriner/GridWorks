@@ -56,6 +56,15 @@ export class AutomationEngine {
     this.log = deps.log ?? ((m, e) => console.error(m, e));
   }
 
+  /** True when the sheet has an enabled rule a row event could fire; lets bulk callers skip per-row dispatch entirely. */
+  async hasRowRules(sheetId: string): Promise<boolean> {
+    try {
+      return (await listRules(this.deps.db, sheetId, true)).some((r) => r.definition.trigger.type !== 'date_reached');
+    } catch {
+      return true;
+    }
+  }
+
   /**
    * Run every enabled rule on the sheet whose row trigger matches the event. Awaited by the request
    * that caused the event but never throws: failures are recorded in the runs table.
