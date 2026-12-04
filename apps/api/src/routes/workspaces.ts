@@ -133,4 +133,28 @@ export function workspaceRoutes(app: FastifyInstance, ctx: AppContext) {
     const { sheetId } = await db.tx((q) => createSheetRecord(q, { workspaceId, name, ownerEmail: user.email, blankRows: 5 }));
     return reply.code(201).send({ id: sheetId, name });
   });
+
+  /** Create a sheet without picking a workspace: it goes into the caller's personal workspace, created on first use. */
+  app.post('/api/sheets', async (req, reply) => {
+    const user = currentUser(req);
+    if (user.userType === 'external') throw forbidden('External collaborators cannot create sheets.');
+    const name = requireString(body<{ name: string }>(req).name, 'name', 200);
+    const wsName = `${user.displayName || user.email}'s Sheets`;
+    const result = await db.tx(async (q) => {
+      let ws = (await q.query<{ id: string }>(
+        `SELECT w.id FROM workspaces w JOIN shares s ON s.workspace_id = w.id
+          WHERE w.created_by = $1 AND w.name = $2 AND s.email = $1 AND s.role = 'owner' AND s.revoked_at IS NULL LIMIT 1`,
+        [user.email, wsName],
+      ))[0]?.id;
+      if (!ws) {
+        ws = randomUUID();
+        const now = nowIso();
+        await q.query('INSERT INTO workspaces (id, name, created_by, created_at) VALUES ($1, $2, $3, $4)', [ws, wsName, user.email, now]);
+        await q.query(`INSERT INTO shares (id, workspace_id, email, role, user_type, invited_by, created_at) VALUES ($1, $2, $3, 'owner', 'internal', $3, $4)`, [randomUUID(), ws, user.email, now]);
+      }
+      const { sheetId } = await createSheetRecord(q, { workspaceId: ws, name, ownerEmail: user.email, blankRows: 5 });
+      return { sheetId, workspaceId: ws };
+    });
+    return reply.code(201).send({ id: result.sheetId, name, workspaceId: result.workspaceId });
+  });
 }

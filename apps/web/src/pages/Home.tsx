@@ -34,15 +34,29 @@ export function Home({ me, internalDomains }: { me: Me; internalDomains: string[
       <div className="home-head">
         <h1>Sheets</h1>
         {internal && (
-          <button
-            className="primary"
-            onClick={() => {
-              const name = prompt('Workspace name');
-              if (name) guard(() => api.createWorkspace(name));
-            }}
-          >
-            + New workspace
-          </button>
+          <span className="home-actions">
+            <button
+              className="primary"
+              onClick={() => {
+                const name = prompt('Sheet name');
+                if (name)
+                  guard(async () => {
+                    const s = await api.createMySheet(name);
+                    navigate(`/sheets/${s.id}`);
+                  });
+              }}
+            >
+              + New sheet
+            </button>{' '}
+            <button
+              onClick={() => {
+                const name = prompt('Workspace name');
+                if (name) guard(() => api.createWorkspace(name));
+              }}
+            >
+              + New workspace
+            </button>
+          </span>
         )}
       </div>
       {me.userType === 'external' && (

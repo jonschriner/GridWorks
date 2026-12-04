@@ -193,6 +193,7 @@ export const api = {
   createWorkspace: (name: string) => request<{ id: string }>('POST', '/api/workspaces', { name }),
   renameWorkspace: (id: string, name: string) => request('PATCH', `/api/workspaces/${id}`, { name }),
   deleteWorkspace: (id: string) => request('DELETE', `/api/workspaces/${id}`),
+  createMySheet: (name: string) => request<{ id: string }>('POST', '/api/sheets', { name }),
   createSheet: (workspaceId: string, name: string) => request<{ id: string }>('POST', `/api/workspaces/${workspaceId}/sheets`, { name }),
 
   sheet: (id: string) => request<SheetPayload>('GET', s(id)),

@@ -993,14 +993,18 @@ function matcherFromValue(c: Scalar): Matcher {
   if (operand === null || operand === '') {
     return (v) => (op === '<>' ? !isErr(v) && !isBlank(v) : op === '=' ? !isErr(v) && isBlank(v) : false);
   }
+  if (typeof operand === 'boolean') operand = operand ? 1 : 0;
   if (op === '=' || op === '<>') {
     const wild = typeof operand === 'string' && /[*?]/.test(operand) ? wildcardRegExp(operand) : null;
+    // A checked box counts as 1 and an unchecked one as 0, so COUNTIF([Done]:[Done], 1) works.
+    const boolLike = operand === 0 || operand === 1;
     const m: Matcher = (v) => {
       if (isErr(v)) return false;
-      const eq = wild ? wild.test(toText(v)) : !isBlank(v) && compare(v, operand) === 0;
+      const x = boolLike && typeof v === 'boolean' ? (v ? 1 : 0) : v;
+      const eq = wild ? wild.test(toText(v)) : !isBlank(x) && compare(x, operand) === 0;
       return op === '=' ? eq : !eq;
     };
-    if (op === '=' && !wild) m.eq = operand;
+    if (op === '=' && !wild && !boolLike) m.eq = operand;
     return m;
   }
   const target = operand;

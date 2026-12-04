@@ -209,4 +209,16 @@ describe('cross-sheet evaluation cost', () => {
     assert.equal(out.get('r0')!.f, 50);
     assert.equal([...out.values()].filter((v) => v.f === '#LIMIT').length, 0);
   });
+
+  it('COUNTIF treats checked boxes as 1 and unchecked as 0', () => {
+    const cols: EngineColumn[] = [
+      { id: 'd', name: 'Done', type: 'checkbox' },
+      { id: 'a', name: 'On', type: 'formula', formula: 'COUNTIF([Done]:[Done], 1)' },
+      { id: 'b', name: 'True', type: 'formula', formula: 'COUNTIF([Done]:[Done], true)' },
+      { id: 'c', name: 'Off', type: 'formula', formula: 'COUNTIF([Done]:[Done], 0)' },
+    ];
+    const rows: EngineRow[] = [true, true, false].map((d, i) => ({ id: `r${i}`, parentId: null, cells: { d } }));
+    const out = computeSheet(cols, rows, { shared: createEvalShared(100_000) });
+    assert.deepEqual([out.get('r0')!.a, out.get('r0')!.b, out.get('r0')!.c], [2, 2, 1]);
+  });
 });

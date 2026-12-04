@@ -58,6 +58,18 @@ describe('API summary fields, views settings and sheets', () => {
     assert.equal(list[0].role, 'owner');
   });
 
+  it('a sheet can be created without choosing a workspace (personal workspace, reused)', async () => {
+    const who = 'no.workspace@hdrinc.com';
+    const a = await env.as(who).post('/api/sheets', { name: 'First' });
+    const b = await env.as(who).post('/api/sheets', { name: 'Second' });
+    assert.equal(a.statusCode, 201);
+    assert.equal(a.json().workspaceId, b.json().workspaceId);
+    const list = (await env.as(who).get('/api/workspaces')).json();
+    assert.equal(list.length, 1);
+    assert.deepEqual(list[0].sheets.map((s: { name: string }) => s.name).sort(), ['First', 'Second']);
+    assert.equal((await env.as('outsider@example.com').post('/api/sheets', { name: 'X' })).statusCode, 403);
+  });
+
   it('unknown API routes return JSON 404', async () => {
     const r = await env.as(JON).get('/api/nope');
     assert.equal(r.statusCode, 404);
