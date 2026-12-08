@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { PROOF_ACCEPT, PROOF_TYPE_LABEL, type ApprovalInfo, type Attachment, type AuditEntry, type Column, type Comment, type ProofSummary, type Row } from '@gridworks/shared';
+import { PROOF_ACCEPT, PROOF_TYPE_LABEL, type ApprovalInfo, type ApprovalOrder, type Attachment, type AuditEntry, type Column, type Comment, type ProofSummary, type Row } from '@gridworks/shared';
 import { api, type UpdateRequestInfo } from '../api';
 import { formatValue, initials, relTime } from '../format';
 import { sheetProofSource } from '../proofSources';
@@ -332,6 +332,7 @@ function Approvals({ sheetId, row, columns, canRequestUpdate, onChanged }: Props
   const [message, setMessage] = useState('');
   const [days, setDays] = useState('14');
   const [statusColumnId, setStatusColumnId] = useState('');
+  const [order, setOrder] = useState<ApprovalOrder>('parallel');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const load = () => api.approvals(sheetId, row.id).then(setItems, () => undefined);
@@ -344,7 +345,7 @@ function Approvals({ sheetId, row, columns, canRequestUpdate, onChanged }: Props
     setError(null);
     setBusy(true);
     try {
-      await api.requestApproval(sheetId, row.id, { recipients, message: message.trim() || undefined, expiresInDays: Number(days), statusColumnId: statusColumnId || undefined });
+      await api.requestApproval(sheetId, row.id, { recipients, message: message.trim() || undefined, expiresInDays: Number(days), statusColumnId: statusColumnId || undefined, order });
       setEmails('');
       setMessage('');
       await load();
@@ -372,6 +373,13 @@ function Approvals({ sheetId, row, columns, canRequestUpdate, onChanged }: Props
           <label className="field">
             <span>Approvers' emails</span>
             <textarea rows={2} value={emails} onChange={(e) => setEmails(e.target.value)} placeholder="boss@hdrinc.com, client@example.com" aria-label="Approver emails" />
+          </label>
+          <label className="field">
+            <span>Order</span>
+            <select value={order} onChange={(e) => setOrder(e.target.value as ApprovalOrder)} aria-label="Approval order">
+              <option value="parallel">Everyone at once</option>
+              <option value="sequence">In the order listed, one at a time</option>
+            </select>
           </label>
           <label className="field">
             <span>Message</span>
@@ -405,6 +413,7 @@ function Approvals({ sheetId, row, columns, canRequestUpdate, onChanged }: Props
         {items.map((a) => (
           <li key={a.id}>
             <span className={`tag ${a.status}`}>{APPROVAL_LABEL[a.status]}</span> {a.viaAutomation ? 'automation' : a.requestedBy} · {relTime(a.createdAt)}
+            {a.order === 'sequence' && <span className="muted"> · one at a time</span>}
             <ul className="approvers">
               {a.approvers.map((p) => (
                 <li key={p.email}>

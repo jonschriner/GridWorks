@@ -35,7 +35,8 @@ export function ApprovalPage({ token }: { token: string }) {
     }
   };
 
-  const open = view?.status === 'pending' && view.myStatus === 'pending';
+  const open = view?.status === 'pending' && view.myStatus === 'pending' && view.myTurn;
+  const waiting = view?.status === 'pending' && view.myStatus === 'pending' && !view.myTurn;
   return (
     <div className="public-page">
       <div className="public-card approval-card">
@@ -71,6 +72,7 @@ export function ApprovalPage({ token }: { token: string }) {
                 You {view.myStatus === 'approved' ? 'approved' : 'declined'} this{view.myComment ? `: “${view.myComment}”` : '.'}
               </p>
             )}
+            {waiting && <p className="muted">It is not your turn yet. The people asked before you must approve first; you will get an email when it is your turn.</p>}
             {open && (
               <>
                 <label className="field">

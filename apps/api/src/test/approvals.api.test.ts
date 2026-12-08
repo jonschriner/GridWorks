@@ -1,6 +1,7 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import type { ApprovalInfo, AutomationDefinition, AutomationRule, AutomationRun, ConditionGroup, PublicApprovalView, SheetPayload } from '@gridworks/shared';
+import type { ApprovalInfo, AutomationDefinition, AutomationRule, AutomationRun, ConditionGroup, InboxApproval, PublicApprovalView, SheetPayload } from '@gridworks/shared';
+import { runApprovalReminders } from '../services/approvals.js';
 import { AutomationEngine } from '../services/automation/engine.js';
 import { ALEX, CASEY, JON, PAT, SAM, col, setup, type TestEnv } from './helpers.js';
 
@@ -177,6 +178,76 @@ describe('Approval requests and scheduled automations', () => {
       assert.equal((await answer(linkFor(BOSS), 'approved')).statusCode, 410);
       assert.equal((await env.as(PAT).post(`${sheetUrl()}/approvals/${a.id}/cancel`)).statusCode, 400, 'already cancelled');
       assert.equal((await env.as(PAT).post(`${sheetUrl()}/approvals/00000000-0000-0000-0000-000000000000/cancel`)).statusCode, 404);
+    });
+  });
+
+  describe('sequences, the in-app inbox and reminders', () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const deps = () => ({ db: env.ctx.db, cfg: env.ctx.cfg, email: env.ctx.email, notifier: env.ctx.notifications });
+    const reminderCount = async (approvalId: string, email: string) =>
+      (await env.ctx.db.query<{ reminder_count: number }>('SELECT reminder_count FROM approval_approvers WHERE approval_id = $1 AND email = $2', [approvalId, email]))[0].reminder_count;
+
+    it('a sequence mails the next person only after the earlier step approves, and enforces the order', async () => {
+      const row = await addRow({ [c.issue]: 'Sequenced' });
+      const before = env.emails.sent.length;
+      const seq = (await request(row, { recipients: [BOSS, ALEX], order: 'sequence', statusColumnId: c.approval })).json<ApprovalInfo>();
+      assert.equal(seq.order, 'sequence');
+      assert.equal(seq.approvers.find((x) => x.email === ALEX)?.step, 1);
+      assert.ok(!env.emails.sent.slice(before).some((m) => m.to === ALEX), 'the second step is not mailed yet');
+
+      const early = await env.as(ALEX).post(`/api/approvals/${seq.id}/decision`, { decision: 'approved' });
+      assert.equal(early.statusCode, 409, 'not their turn');
+      assert.match(early.json().error, /not your turn/);
+
+      assert.equal((await answer(linkFor(BOSS), 'approved')).statusCode, 200);
+      assert.equal((await view(linkFor(ALEX))).json<PublicApprovalView>().myTurn, true, 'the second step is now mailed and active');
+      const done = await env.as(ALEX).post(`/api/approvals/${seq.id}/decision`, { decision: 'approved', comment: 'ok' });
+      assert.equal(done.statusCode, 200, done.body);
+      assert.equal(done.json<PublicApprovalView>().status, 'approved');
+      assert.equal((await valuesOf(row))[c.approval], 'Approved');
+    });
+
+    it('the inbox lists what is waiting for a person, and an in-app decision settles it', async () => {
+      const row = await addRow({ [c.issue]: 'Inbox item' });
+      const a = (await request(row, { recipients: [ALEX], statusColumnId: c.approval })).json<ApprovalInfo>();
+      const mine = (await env.as(ALEX).get('/api/approvals/inbox')).json<InboxApproval[]>().find((x) => x.approvalId === a.id);
+      assert.ok(mine, 'listed for the approver');
+      assert.equal(mine.sheetName, 'RFI & Issue Tracker');
+      assert.equal(mine.rowLabel, 'Inbox item');
+      assert.ok(!(await env.as(SAM).get('/api/approvals/inbox')).json<InboxApproval[]>().some((x) => x.approvalId === a.id), 'not for the requester');
+      assert.equal((await env.as(null).get('/api/approvals/inbox')).statusCode, 401);
+
+      const r = await env.as(ALEX).post(`/api/approvals/${a.id}/decision`, { decision: 'declined', comment: 'no' });
+      assert.equal(r.statusCode, 200, r.body);
+      assert.equal(r.json<PublicApprovalView>().status, 'declined');
+      assert.equal((await valuesOf(row))[c.approval], 'Declined');
+      assert.ok(!(await env.as(ALEX).get('/api/approvals/inbox')).json<InboxApproval[]>().some((x) => x.approvalId === a.id), 'no longer waiting');
+      assert.equal((await env.as(ALEX).post(`/api/approvals/${a.id}/decision`, { decision: 'approved' })).statusCode, 400, 'already settled');
+    });
+
+    it('reminders repeat every few days, stop after three, and escalate to the requester once', async () => {
+      const row = await addRow({ [c.issue]: 'Chasing' });
+      const a = (await request(row, { recipients: [CLIENT] })).json<ApprovalInfo>();
+      const t0 = Date.now();
+      const at = (days: number) => new Date(t0 + days * DAY);
+      await runApprovalReminders(deps(), at(1));
+      assert.equal(await reminderCount(a.id, CLIENT), 0, 'too soon for a reminder');
+      await runApprovalReminders(deps(), at(3));
+      assert.equal(await reminderCount(a.id, CLIENT), 1);
+      await runApprovalReminders(deps(), at(3.5));
+      assert.equal(await reminderCount(a.id, CLIENT), 1, 'not again on the next hourly run');
+      await runApprovalReminders(deps(), at(6));
+      await runApprovalReminders(deps(), at(9));
+      assert.equal(await reminderCount(a.id, CLIENT), 3);
+      await runApprovalReminders(deps(), at(12));
+      assert.equal(await reminderCount(a.id, CLIENT), 3, 'capped at three reminders');
+
+      const escalatedAt = (await approvals(row))[0].escalatedAt;
+      assert.ok(escalatedAt, 'escalated once the request is a week old');
+      await runApprovalReminders(deps(), at(13));
+      assert.equal((await approvals(row))[0].escalatedAt, escalatedAt, 'escalation is not repeated');
+      const notes = await env.ctx.db.query<{ title: string }>("SELECT title FROM notifications WHERE recipient = $1 AND type = 'approval' AND title LIKE 'Still waiting%Chasing%'", [SAM]);
+      assert.equal(notes.length, 1, 'the requester hears about it once');
     });
   });
 

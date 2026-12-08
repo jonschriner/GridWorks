@@ -2,7 +2,7 @@ import type {
   ApiTokenInfo,
   ApprovalDecision,
   ApprovalInfo,
-  NewApiToken,
+  InboxApproval,  NewApiToken,
   NewApproval,
   NewWebhook,
   PublicApprovalView,
@@ -434,6 +434,8 @@ export const api = {
   approvals: (id: string, rowId: string) => request<ApprovalInfo[]>('GET', `${s(id)}/rows/${rowId}/approvals`),
   requestApproval: (id: string, rowId: string, body: NewApproval) => request<ApprovalInfo>('POST', `${s(id)}/rows/${rowId}/approvals`, body),
   cancelApproval: (id: string, approvalId: string) => request<ApprovalInfo>('POST', `${s(id)}/approvals/${approvalId}/cancel`),
+  approvalInbox: () => request<InboxApproval[]>('GET', '/api/approvals/inbox'),
+  decideApproval: (approvalId: string, decision: ApprovalDecision, comment?: string) => request<PublicApprovalView>('POST', `/api/approvals/${approvalId}/decision`, { decision, comment }),
   publicApproval: (token: string) => request<PublicApprovalView>('GET', `/api/public/approvals/${encodeURIComponent(token)}`, undefined, { auth: false }),
   decidePublicApproval: (token: string, decision: ApprovalDecision, comment?: string) =>
     request<PublicApprovalView>('POST', `/api/public/approvals/${encodeURIComponent(token)}/decision`, { decision, comment }, { auth: false }),

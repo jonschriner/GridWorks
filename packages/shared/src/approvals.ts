@@ -8,6 +8,15 @@ export const MAX_APPROVERS = 20;
 export const MAX_APPROVAL_COMMENT = 2000;
 export const DEFAULT_APPROVAL_DAYS = 14;
 export const MAX_APPROVAL_DAYS = 60;
+/** A reminder goes out this many days after the last mail to someone still waiting, at most MAX_APPROVAL_REMINDERS times. */
+export const APPROVAL_REMINDER_DAYS = 3;
+export const MAX_APPROVAL_REMINDERS = 3;
+/** The requester is told once when a request has been open this long without settling. */
+export const APPROVAL_ESCALATE_DAYS = 7;
+
+/** parallel: everyone is asked at once. sequence: each step is asked only after the previous step has approved. */
+export type ApprovalOrder = 'parallel' | 'sequence';
+export const APPROVAL_ORDERS: ApprovalOrder[] = ['parallel', 'sequence'];
 
 /** Written to the optional status column on the row. */
 export const APPROVAL_CELL_TEXT = { pending: 'Pending', approved: 'Approved', declined: 'Declined' } as const;
@@ -17,6 +26,9 @@ export interface ApproverInfo {
   status: ApproverStatus;
   comment: string | null;
   decidedAt: string | null;
+  /** 0-based position in a sequence; always 0 for a parallel request. */
+  step: number;
+  notifiedAt: string | null;
 }
 
 export interface ApprovalInfo {
@@ -28,10 +40,12 @@ export interface ApprovalInfo {
   /** True when an automation sent it. */
   viaAutomation: boolean;
   status: ApprovalStatus;
+  order: ApprovalOrder;
   statusColumnId: string | null;
   createdAt: string;
   expiresAt: string;
   resolvedAt: string | null;
+  escalatedAt: string | null;
   approvers: ApproverInfo[];
 }
 
@@ -40,6 +54,7 @@ export interface NewApproval {
   message?: string;
   statusColumnId?: string;
   expiresInDays?: number;
+  order?: ApprovalOrder;
 }
 
 /** What the person opening the emailed link sees. */
@@ -51,6 +66,9 @@ export interface PublicApprovalView {
   /** This person's own answer. */
   myStatus: ApproverStatus;
   myComment: string | null;
+  /** True when this person can answer now (still pending and their step is the current one). */
+  myTurn: boolean;
+  order: ApprovalOrder;
   /** The overall state of the request. */
   status: ApprovalStatus;
   expiresAt: string;
@@ -59,4 +77,18 @@ export interface PublicApprovalView {
   /** How many people have answered, out of how many. */
   answered: number;
   total: number;
+}
+
+/** A request waiting on the signed-in person, for the in-app inbox. */
+export interface InboxApproval {
+  approvalId: string;
+  sheetId: string;
+  sheetName: string;
+  rowId: string;
+  rowLabel: string;
+  requestedBy: string;
+  message: string | null;
+  createdAt: string;
+  expiresAt: string;
+  order: ApprovalOrder;
 }

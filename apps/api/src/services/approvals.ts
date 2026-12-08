@@ -1,28 +1,35 @@
 import { randomUUID } from 'node:crypto';
 import {
   APPROVAL_CELL_TEXT,
+  APPROVAL_ESCALATE_DAYS,
+  APPROVAL_REMINDER_DAYS,
+  MAX_APPROVAL_REMINDERS,
   MAX_APPROVERS,
   displayValue,
   isCalculatedType,
   type ApprovalDecision,
   type ApprovalInfo,
+  type ApprovalOrder,
   type ApprovalStatus,
   type ApproverStatus,
   type CellChange,
   type Column,
+  type InboxApproval,
   type PublicApprovalView,
 } from '@gridworks/shared';
 import { EMAIL_RE } from '../auth/index.js';
 import type { Config } from '../config.js';
 import { iso, isoOrNull, type Db, type Queryable } from '../db/index.js';
 import type { EmailSender } from '../email/index.js';
-import { badRequest, gone, notFound } from '../errors.js';
+import { badRequest, conflict, gone, notFound } from '../errors.js';
 import { getSheetRecord, type SheetRecord } from './access.js';
 import { writeAudit } from './audit.js';
 import { updateCells } from './cells.js';
 import type { NotificationService } from './notifications.js';
 import { loadColumns, loadRows } from './sheetData.js';
 import { signToken } from './tokens.js';
+import { LIVE_SHEET } from './trash.js';
+
 
 type Row = Record<string, unknown>;
 
@@ -32,6 +39,17 @@ export interface ApprovalDeps {
   email: EmailSender;
   notifier?: NotificationService;
 }
+
+const DAY_MS = 86_400_000;
+
+/** The lowest step that still has someone pending: the only step allowed to answer. */
+const activeStepOf = (pending: { step: number }[]): number | null => (pending.length ? Math.min(...pending.map((p) => p.step)) : null);
+
+/** Whether an approver at `step` may answer now. In a sequence only the lowest step still pending may. */
+const isActiveStep = (order: ApprovalOrder, step: number, approvers: { status: unknown; step: unknown }[]): boolean => {
+  if (order !== 'sequence') return true;
+  return step === activeStepOf(approvers.filter((a) => a.status === 'pending').map((a) => ({ step: Number(a.step) })));
+};
 
 /** A change to the row that automations should hear about. */
 export interface ApprovalEvent {
@@ -55,7 +73,7 @@ export async function listApprovals(q: Queryable, sheetId: string, rowId: string
 
 async function build(q: Queryable, rows: Row[]): Promise<ApprovalInfo[]> {
   const ids = rows.map((r) => r.id as string);
-  const approvers = ids.length ? await q.query<Row>('SELECT * FROM approval_approvers WHERE approval_id = ANY($1::text[]) ORDER BY email', [ids]) : [];
+  const approvers = ids.length ? await q.query<Row>('SELECT * FROM approval_approvers WHERE approval_id = ANY($1::text[]) ORDER BY step, email', [ids]) : [];
   return rows.map((r) => {
     const expiresAt = iso(r.expires_at);
     return {
@@ -66,13 +84,22 @@ async function build(q: Queryable, rows: Row[]): Promise<ApprovalInfo[]> {
       requestedBy: r.requested_by as string,
       viaAutomation: !!r.rule_id,
       status: effective(r.status as string, expiresAt),
+      order: (r.approval_order as ApprovalOrder | null) ?? 'parallel',
       statusColumnId: (r.status_column_id as string | null) ?? null,
       createdAt: iso(r.created_at),
       expiresAt,
       resolvedAt: isoOrNull(r.resolved_at),
+      escalatedAt: isoOrNull(r.escalated_at),
       approvers: approvers
         .filter((p) => p.approval_id === r.id)
-        .map((p) => ({ email: p.email as string, status: p.status as ApproverStatus, comment: (p.comment as string | null) ?? null, decidedAt: isoOrNull(p.decided_at) })),
+        .map((p) => ({
+          email: p.email as string,
+          status: p.status as ApproverStatus,
+          comment: (p.comment as string | null) ?? null,
+          decidedAt: isoOrNull(p.decided_at),
+          step: Number(p.step ?? 0),
+          notifiedAt: isoOrNull(p.notified_at),
+        })),
     };
   });
 }
@@ -108,13 +135,53 @@ export interface CreateApprovalInput {
   requestedBy: string;
   senderLabel: string;
   ruleId?: string | null;
-  /** Row summary for the email, e.g. the primary column. */
-  rowLabel?: string;
+  order?: ApprovalOrder;
 }
 
-/** Records a request, mails each approver a signed link, and marks the row Pending. Callers validate access. */
-export async function createApproval(deps: ApprovalDeps, r: CreateApprovalInput): Promise<{ approval: ApprovalInfo; events: ApprovalEvent[] }> {
+type MailKind = 'request' | 'turn' | 'reminder';
+
+async function primaryLabel(q: Queryable, sheetId: string, rowId: string): Promise<string> {
+  const columns = await loadColumns(q, sheetId);
+  const primary = columns.find((c) => c.isPrimary);
+  if (!primary) return '';
+  const row = (await loadRows(q, sheetId, columns)).find((x) => x.id === rowId);
+  return row ? displayValue(row.values[primary.id]) : '';
+}
+
+/** Mails the signed link to the given approvers and records when they were last mailed. */
+async function mailApprovers(deps: ApprovalDeps, approvalId: string, approverIds: string[], kind: MailKind, at: Date, senderLabel?: string): Promise<void> {
+  if (!approverIds.length) return;
   const { db, cfg, email } = deps;
+  const a = (await db.query<Row>('SELECT * FROM approvals WHERE id = $1', [approvalId]))[0];
+  if (!a) return;
+  const sheet = await getSheetRecord(db, a.sheet_id as string);
+  if (!sheet) return;
+  const label = await primaryLabel(db, sheet.id, a.row_id as string);
+  const expiresAt = iso(a.expires_at);
+  const exp = Math.floor(Date.parse(expiresAt) / 1000);
+  const from = senderLabel ?? (a.requested_by as string);
+  const about = `${label ? ` "${label}"` : ' a row'} in "${sheet.name}"`;
+  const message = (a.message as string | null) ?? null;
+  const copy: Record<MailKind, { subject: string; lead: string }> = {
+    request: { subject: 'Approval requested', lead: `${from} asked you to approve${about}.` },
+    turn: { subject: 'Your approval is next', lead: `${from} asked you to approve${about}. The earlier approvers have approved, so it is your turn.` },
+    reminder: { subject: 'Reminder: approval waiting', lead: `Your approval is still waiting${about}, requested by ${from}.` },
+  };
+  const approvers = await db.query<Row>('SELECT id, email FROM approval_approvers WHERE id = ANY($1::text[])', [approverIds]);
+  await db.query('UPDATE approval_approvers SET notified_at = $2 WHERE id = ANY($1::text[])', [approverIds, at.toISOString()]);
+  for (const p of approvers) {
+    const link = `${cfg.publicBaseUrl}/approve/${signToken({ rid: p.id as string, exp }, cfg.updateRequestSecret)}`;
+    await email.send({
+      to: p.email as string,
+      subject: `${copy[kind].subject}: ${label ? `${label} - ` : ''}${sheet.name}`,
+      text: `${copy[kind].lead}${message ? `\n\n"${message}"` : ''}\n\nReview it and approve or decline (no sign-in needed, expires ${expiresAt.slice(0, 10)}):\n${link}`,
+    });
+  }
+}
+
+/** Records a request, marks the row Pending and mails the first approvers: everyone in parallel, only step 0 in a sequence. Callers validate access. */
+export async function createApproval(deps: ApprovalDeps, r: CreateApprovalInput): Promise<{ approval: ApprovalInfo; events: ApprovalEvent[] }> {
+  const { db } = deps;
   const recipients = [...new Set(r.recipients.map((x) => x.trim().toLowerCase()))].filter((x) => EMAIL_RE.test(x));
   if (!recipients.length) throw badRequest('Add at least one approver with a valid email address.');
   if (recipients.length > MAX_APPROVERS) throw badRequest(`An approval can have at most ${MAX_APPROVERS} approvers.`);
@@ -122,29 +189,23 @@ export async function createApproval(deps: ApprovalDeps, r: CreateApprovalInput)
     const problem = statusColumnProblem((await loadColumns(db, r.sheet.id)).find((c) => c.id === r.statusColumnId));
     if (problem) throw badRequest(problem);
   }
+  const order: ApprovalOrder = r.order ?? 'parallel';
   const id = randomUUID();
   const now = new Date();
-  const expiresAt = new Date(now.getTime() + r.expiresInDays * 86_400_000).toISOString();
-  const approvers = recipients.map((e) => ({ id: randomUUID(), email: e }));
+  const expiresAt = new Date(now.getTime() + r.expiresInDays * DAY_MS).toISOString();
+  const approvers = recipients.map((e, i) => ({ id: randomUUID(), email: e, step: order === 'sequence' ? i : 0 }));
   await db.tx(async (q) => {
     // A newer request replaces any that are still waiting on the same row.
     await q.query("UPDATE approvals SET status = 'cancelled', resolved_at = $3 WHERE sheet_id = $1 AND row_id = $2 AND status = 'pending'", [r.sheet.id, r.rowId, now.toISOString()]);
-    await q.query('INSERT INTO approvals (id, sheet_id, row_id, message, requested_by, rule_id, status_column_id, created_at, expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)', [
-      id, r.sheet.id, r.rowId, r.message, r.requestedBy, r.ruleId ?? null, r.statusColumnId, now.toISOString(), expiresAt,
-    ]);
-    for (const a of approvers) await q.query('INSERT INTO approval_approvers (id, approval_id, email) VALUES ($1, $2, $3)', [a.id, id, a.email]);
-    await writeAudit(q, [{ sheetId: r.sheet.id, rowId: r.rowId, action: 'approval.request', newValue: { approvers: recipients }, userEmail: r.requestedBy, via: r.ruleId ? 'automation' : 'app' }]);
+    await q.query(
+      'INSERT INTO approvals (id, sheet_id, row_id, message, requested_by, rule_id, status_column_id, created_at, expires_at, approval_order) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)',
+      [id, r.sheet.id, r.rowId, r.message, r.requestedBy, r.ruleId ?? null, r.statusColumnId, now.toISOString(), expiresAt, order],
+    );
+    for (const a of approvers) await q.query('INSERT INTO approval_approvers (id, approval_id, email, step) VALUES ($1, $2, $3, $4)', [a.id, id, a.email, a.step]);
+    await writeAudit(q, [{ sheetId: r.sheet.id, rowId: r.rowId, action: 'approval.request', newValue: { approvers: recipients, order }, userEmail: r.requestedBy, via: r.ruleId ? 'automation' : 'app' }]);
   });
   const changes = await writeStatus(db, r.sheet.id, r.rowId, r.statusColumnId, APPROVAL_CELL_TEXT.pending, r.requestedBy);
-  const exp = Math.floor(Date.parse(expiresAt) / 1000);
-  for (const a of approvers) {
-    const link = `${cfg.publicBaseUrl}/approve/${signToken({ rid: a.id, exp }, cfg.updateRequestSecret)}`;
-    await email.send({
-      to: a.email,
-      subject: `Approval requested: ${r.rowLabel ? `${r.rowLabel} - ` : ''}${r.sheet.name}`,
-      text: `${r.senderLabel} asked you to approve${r.rowLabel ? ` "${r.rowLabel}"` : ' a row'} in "${r.sheet.name}".${r.message ? `\n\n"${r.message}"` : ''}\n\nReview it and approve or decline (no sign-in needed, expires ${expiresAt.slice(0, 10)}):\n${link}`,
-    });
-  }
+  await mailApprovers(deps, id, approvers.filter((a) => a.step === 0).map((a) => a.id), 'request', now, r.senderLabel);
   return { approval: (await loadApproval(db, id))!, events: changes.length ? [{ sheetId: r.sheet.id, rowId: r.rowId, changes }] : [] };
 }
 
@@ -171,8 +232,10 @@ export async function publicView(db: Db, approverId: string): Promise<PublicAppr
   const columns = await loadColumns(db, sheet.id);
   const row = (await loadRows(db, sheet.id, columns)).find((x) => x.id === approval.row_id);
   const fields = row ? columns.map((c) => ({ name: c.name, value: displayValue(row.values[c.id]) })).filter((f) => f.value !== '').slice(0, 40) : [];
-  const all = await db.query<Row>('SELECT status FROM approval_approvers WHERE approval_id = $1', [approval.id]);
+  const all = await db.query<Row>('SELECT status, step FROM approval_approvers WHERE approval_id = $1', [approval.id]);
+  const order = (approval.approval_order as ApprovalOrder | null) ?? 'parallel';
   const expiresAt = iso(approval.expires_at);
+  const myTurn = approver.status === 'pending' && effective(approval.status as string, expiresAt) === 'pending' && isActiveStep(order, Number(approver.step), all.map((a) => ({ status: a.status, step: a.step })));
   return {
     sheetName: sheet.name,
     requestedBy: approval.requested_by as string,
@@ -180,6 +243,8 @@ export async function publicView(db: Db, approverId: string): Promise<PublicAppr
     approverEmail: approver.email as string,
     myStatus: approver.status as ApproverStatus,
     myComment: (approver.comment as string | null) ?? null,
+    myTurn,
+    order,
     status: effective(approval.status as string, expiresAt),
     expiresAt,
     fields,
@@ -195,7 +260,7 @@ export interface DecisionResult {
   events: ApprovalEvent[];
 }
 
-/** Record one person's answer. Approved needs everyone; declined needs only one. */
+/** Record one person's answer. Approved needs everyone; declined needs only one. In a sequence, the next step is mailed once the current one has approved. */
 export async function decide(deps: ApprovalDeps, approverId: string, decision: ApprovalDecision, comment: string | null): Promise<DecisionResult> {
   const { db } = deps;
   const outcome = await db.tx(async (q) => {
@@ -205,13 +270,22 @@ export async function decide(deps: ApprovalDeps, approverId: string, decision: A
     if (status === 'cancelled') throw gone('This approval request was cancelled or replaced by a newer one.');
     if (status !== 'pending') throw badRequest('This request has already been settled.');
     if (approver.status !== 'pending') throw badRequest('You have already answered this request.');
+    const all = await q.query<Row>('SELECT id, email, status, step FROM approval_approvers WHERE approval_id = $1', [approval.id]);
+    if (!isActiveStep(approval.approval_order as ApprovalOrder, Number(approver.step), all.map((a) => ({ status: a.status, step: a.step })))) throw conflict('It is not your turn yet: the earlier approvers must approve first.');
     const now = new Date().toISOString();
     await q.query('UPDATE approval_approvers SET status = $2, comment = $3, decided_at = $4 WHERE id = $1', [approverId, decision, comment, now]);
-    const states = (await q.query<Row>('SELECT status FROM approval_approvers WHERE approval_id = $1', [approval.id])).map((r) => r.status as string);
+    const states = (await q.query<Row>('SELECT id, status, step FROM approval_approvers WHERE approval_id = $1', [approval.id])).map((r) => r.status as string);
     const settled: ApprovalDecision | null = decision === 'declined' ? 'declined' : states.every((s) => s === 'approved') ? 'approved' : null;
     if (settled) await q.query('UPDATE approvals SET status = $2, resolved_at = $3 WHERE id = $1', [approval.id, settled, now]);
     await writeAudit(q, [{ sheetId: approval.sheet_id as string, rowId: approval.row_id as string, action: `approval.${decision}`, newValue: comment, userEmail: approver.email as string }]);
-    return { approval, approver, settled };
+    // Sequence: when this step has approved, whoever is next in line is asked now.
+    let advanceTo: string[] = [];
+    if (!settled && approval.approval_order === 'sequence') {
+      const pending = all.filter((p) => p.id !== approverId && p.status === 'pending');
+      const next = activeStepOf(pending.map((p) => ({ step: Number(p.step) })));
+      if (next !== null) advanceTo = pending.filter((p) => Number(p.step) === next).map((p) => p.id as string);
+    }
+    return { approval, approver, settled, advanceTo, now };
   });
   const { approval, approver, settled } = outcome;
   let events: ApprovalEvent[] = [];
@@ -222,5 +296,117 @@ export async function decide(deps: ApprovalDeps, approverId: string, decision: A
     resolved = { approvalId: approval.id as string, sheetId: approval.sheet_id as string, rowId: approval.row_id as string, outcome: settled, requestedBy: approval.requested_by as string, ruleId: (approval.rule_id as string | null) ?? null, approver: approver.email as string, comment };
     await deps.notifier?.approvalDecided({ sheetId: resolved.sheetId, rowId: resolved.rowId, recipient: resolved.requestedBy, approver: resolved.approver, outcome: settled, comment }).catch(() => undefined);
   }
+  await mailApprovers(deps, approval.id as string, outcome.advanceTo, 'turn', new Date(outcome.now));
   return { view: await publicView(db, approverId), resolved, events };
 }
+
+/** Requests waiting on this person's answer right now, for the in-app inbox. */
+export async function listInbox(db: Db, email: string): Promise<InboxApproval[]> {
+  const rows = await db.query<Row>(
+    `SELECT a.id, a.sheet_id, a.row_id, a.message, a.requested_by, a.created_at, a.expires_at, a.approval_order, s.name AS sheet_name
+       FROM approval_approvers ap
+       JOIN approvals a ON a.id = ap.approval_id
+       JOIN sheets s ON s.id = a.sheet_id
+       JOIN workspaces w ON w.id = s.workspace_id
+      WHERE ${LIVE_SHEET} AND ap.email = $1 AND ap.status = 'pending' AND a.status = 'pending' AND a.expires_at > $2
+        AND (a.approval_order = 'parallel' OR ap.step = (SELECT MIN(x.step) FROM approval_approvers x WHERE x.approval_id = a.id AND x.status = 'pending'))
+      ORDER BY a.created_at DESC LIMIT 100`,
+    [email.toLowerCase(), new Date().toISOString()],
+  );
+  const labels = new Map<string, string>();
+  for (const sheetId of new Set(rows.map((r) => r.sheet_id as string))) {
+    const columns = await loadColumns(db, sheetId);
+    const primary = columns.find((c) => c.isPrimary);
+    if (!primary) continue;
+    for (const row of await loadRows(db, sheetId, columns)) labels.set(`${sheetId}/${row.id}`, displayValue(row.values[primary.id]));
+  }
+  return rows.map((r) => ({
+    approvalId: r.id as string,
+    sheetId: r.sheet_id as string,
+    sheetName: r.sheet_name as string,
+    rowId: r.row_id as string,
+    rowLabel: labels.get(`${r.sheet_id}/${r.row_id}`) ?? '',
+    requestedBy: r.requested_by as string,
+    message: (r.message as string | null) ?? null,
+    createdAt: iso(r.created_at),
+    expiresAt: iso(r.expires_at),
+    order: (r.approval_order as ApprovalOrder | null) ?? 'parallel',
+  }));
+}
+
+/** Answer from inside the app, as the signed-in person named on the request. */
+export async function decideInApp(deps: ApprovalDeps, approvalId: string, email: string, decision: ApprovalDecision, comment: string | null): Promise<DecisionResult> {
+  const approver = (await deps.db.query<Row>('SELECT id FROM approval_approvers WHERE approval_id = $1 AND email = $2', [approvalId, email.toLowerCase()]))[0];
+  if (!approver) throw notFound('You are not one of the approvers for this request.');
+  return decide(deps, approver.id as string, decision, comment);
+}
+
+export interface ReminderResult {
+  reminders: number;
+  escalations: number;
+}
+
+/**
+ * Nudges approvers who are still waiting (every APPROVAL_REMINDER_DAYS, at most MAX_APPROVAL_REMINDERS times)
+ * and tells requesters about requests left open for APPROVAL_ESCALATE_DAYS. Each send is claimed in the
+ * database first, so overlapping runs do not send twice.
+ */
+export async function runApprovalReminders(deps: ApprovalDeps, now = new Date(), log: (msg: string, err?: unknown) => void = () => undefined): Promise<ReminderResult> {
+  const { db, notifier } = deps;
+  const nowIso = now.toISOString();
+  const cutoff = new Date(now.getTime() - APPROVAL_REMINDER_DAYS * DAY_MS).toISOString();
+  const due = await db.query<Row>(
+    `SELECT ap.id, ap.approval_id, ap.reminder_count FROM approval_approvers ap JOIN approvals a ON a.id = ap.approval_id
+      WHERE ap.status = 'pending' AND a.status = 'pending' AND a.expires_at > $1
+        AND ap.reminder_count < $2 AND ap.notified_at IS NOT NULL AND COALESCE(ap.reminded_at, ap.notified_at) <= $3
+        AND (a.approval_order = 'parallel' OR ap.step = (SELECT MIN(x.step) FROM approval_approvers x WHERE x.approval_id = a.id AND x.status = 'pending'))`,
+    [nowIso, MAX_APPROVAL_REMINDERS, cutoff],
+  );
+  let reminders = 0;
+  for (const d of due) {
+    const claimed = await db.query(
+      "UPDATE approval_approvers SET reminder_count = reminder_count + 1, reminded_at = $3 WHERE id = $1 AND reminder_count = $2 AND status = 'pending' RETURNING id",
+      [d.id, d.reminder_count, nowIso],
+    );
+    if (!claimed.length) continue;
+    try {
+      await mailApprovers(deps, d.approval_id as string, [d.id as string], 'reminder', now);
+      reminders++;
+    } catch (e) {
+      log('approval reminder failed', e);
+    }
+  }
+
+  const escalateBefore = new Date(now.getTime() - APPROVAL_ESCALATE_DAYS * DAY_MS).toISOString();
+  const stale = await db.query<Row>(
+    "SELECT id, sheet_id, row_id, requested_by FROM approvals WHERE status = 'pending' AND escalated_at IS NULL AND expires_at > $1 AND created_at <= $2",
+    [nowIso, escalateBefore],
+  );
+  let escalations = 0;
+  for (const a of stale) {
+    const claimed = await db.query("UPDATE approvals SET escalated_at = $2 WHERE id = $1 AND escalated_at IS NULL AND status = 'pending' RETURNING id", [a.id, nowIso]);
+    if (!claimed.length) continue;
+    const waiting = await db.query<Row>("SELECT email FROM approval_approvers WHERE approval_id = $1 AND status = 'pending' ORDER BY step, email", [a.id]);
+    try {
+      await notifier?.approvalEscalated({ sheetId: a.sheet_id as string, rowId: a.row_id as string, recipient: a.requested_by as string, waitingOn: [...new Set(waiting.map((w) => w.email as string))] });
+      escalations++;
+    } catch (e) {
+      log('approval escalation failed', e);
+    }
+  }
+  return { reminders, escalations };
+}
+
+/** Runs the reminder pass shortly after start and then hourly. Returns a stop function. */
+export function startApprovalReminderJob(deps: ApprovalDeps, log: (msg: string, err?: unknown) => void): () => void {
+  const run = () => runApprovalReminders(deps, new Date(), log).catch((e) => log('approval reminders failed', e));
+  const first = setTimeout(run, 60_000);
+  const timer = setInterval(run, 3_600_000);
+  first.unref();
+  timer.unref();
+  return () => {
+    clearTimeout(first);
+    clearInterval(timer);
+  };
+}
+

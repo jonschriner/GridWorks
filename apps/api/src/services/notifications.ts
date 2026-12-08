@@ -250,6 +250,22 @@ export class NotificationService {
     });
   }
 
+  /** An approval request has been open a long time without settling: tell whoever asked for it. */
+  async approvalEscalated(opts: { sheetId: string; rowId: string; recipient: string; waitingOn: string[] }): Promise<void> {
+    const sheet = await getSheetRecord(this.deps.db, opts.sheetId);
+    if (!sheet || !(await this.canView(opts.recipient, opts.sheetId))) return;
+    const label = await this.primaryLabel(opts.sheetId, opts.rowId);
+    await this.create({
+      type: 'approval',
+      recipient: opts.recipient,
+      sheetId: opts.sheetId,
+      rowId: opts.rowId,
+      title: `Still waiting for approval: ${label || 'a row'} in "${sheet.name}"`,
+      body: `Still waiting on ${opts.waitingOn.join(', ')}.`,
+      link: this.linkFor(opts.sheetId, opts.rowId),
+    });
+  }
+
   async shared(opts: { kind: 'sheet' | 'workspace'; id: string; name: string; grantee: string; granter: AuthUser; role: string }): Promise<void> {
     await this.create({
       type: 'share',

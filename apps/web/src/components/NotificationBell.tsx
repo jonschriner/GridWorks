@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { NotificationItem, NotificationPreference } from '@gridworks/shared';
+import type { ApprovalDecision, InboxApproval, NotificationItem, NotificationPreference } from '@gridworks/shared';
 import { api } from '../api';
 import { startSse } from '../realtime/useSheetRealtime';
 import { navigate } from '../router';
@@ -22,7 +22,12 @@ export function NotificationBell({ user }: { user: string }) {
   const [prefs, setPrefs] = useState<NotificationPreference[] | null>(null);
   const [showPrefs, setShowPrefs] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [inbox, setInbox] = useState<InboxApproval[]>([]);
   const box = useRef<HTMLDivElement>(null);
+
+  const refreshInbox = useCallback(() => {
+    api.approvalInbox().then(setInbox, () => undefined);
+  }, []);
 
   const refresh = useCallback(() => {
     api.notifications().then(
@@ -33,7 +38,18 @@ export function NotificationBell({ user }: { user: string }) {
       },
       (e) => setError(e.message),
     );
-  }, []);
+    refreshInbox();
+  }, [refreshInbox]);
+
+  const decide = async (a: InboxApproval, decision: ApprovalDecision) => {
+    setInbox((l) => l.filter((x) => x.approvalId !== a.approvalId));
+    try {
+      await api.decideApproval(a.approvalId, decision);
+    } catch (e) {
+      setError((e as Error).message);
+      refreshInbox();
+    }
+  };
 
   useEffect(() => {
     setItems([]);
@@ -137,10 +153,38 @@ export function NotificationBell({ user }: { user: string }) {
                 </div>
               ))}
             </div>
-          ) : items.length === 0 ? (
-            <div className="notif-empty">You’re all caught up.</div>
           ) : (
-            <ul className="notif-list">
+            <>
+              {inbox.length > 0 && (
+                <div className="notif-inbox" data-testid="approval-inbox">
+                  <div className="notif-section">Waiting for your approval</div>
+                  <ul className="notif-list">
+                    {inbox.map((a) => (
+                      <li key={a.approvalId} className="notif-approval">
+                        <span className="notif-text">
+                          <span className="notif-title">
+                            {a.rowLabel} in “{a.sheetName}”
+                          </span>
+                          {a.message && <span className="notif-body">{a.message}</span>}
+                          <span className="notif-time">
+                            from {a.requestedBy} · {relTime(a.createdAt)}
+                          </span>
+                        </span>
+                        <span className="notif-actions">
+                          <button className="primary" onClick={() => decide(a, 'approved')}>
+                            Approve
+                          </button>
+                          <button onClick={() => decide(a, 'declined')}>Decline</button>
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {items.length === 0 && inbox.length === 0 ? (
+                <div className="notif-empty">You’re all caught up.</div>
+              ) : items.length > 0 ? (
+                <ul className="notif-list">
               {items.map((n) => (
                 <li key={n.id}>
                   <button className={`notif-item${n.readAt ? '' : ' unread'}`} onClick={() => go(n)}>
@@ -154,6 +198,8 @@ export function NotificationBell({ user }: { user: string }) {
                 </li>
               ))}
             </ul>
+              ) : null}
+            </>
           )}
         </div>
       )}

@@ -146,7 +146,6 @@ async function requestApproval(a: Extract<AutomationAction, { type: 'request_app
   requireOutward(env);
   const to = resolveRecipients(a.recipients, env);
   if (!to.length) return { message: 'No approvers with a valid email address; nothing sent.', events: [] };
-  const primary = env.columns.find((c) => c.isPrimary);
   const message = a.message ? renderTemplate(a.message, env.values, templateVars(env)).slice(0, 2000) : null;
   const { events } = await createApproval(env, {
     sheet: env.sheet,
@@ -158,7 +157,6 @@ async function requestApproval(a: Extract<AutomationAction, { type: 'request_app
     requestedBy: env.owner.email,
     senderLabel: `${env.owner.displayName} (via an automation)`,
     ruleId: env.ruleId ?? 'automation',
-    rowLabel: primary ? displayValue(env.values[primary.id]) : undefined,
   });
   return {
     message: `Approval requested from ${to.length} ${to.length === 1 ? 'person' : 'people'}.`,
