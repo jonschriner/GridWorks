@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   HierarchyError,
+  MAX_DIGEST_ROWS,
   MAX_RECIPIENTS,
   atLeast,
   can,
@@ -33,6 +34,7 @@ import { applySchedule } from '../schedule.js';
 import { loadColumns, loadRawRows, normalizeCell } from '../sheetData.js';
 import type { NotificationService } from '../notifications.js';
 import { createUpdateRequest } from '../updateRequests.js';
+import { createApproval } from '../approvals.js';
 
 /** A row-level event that may trigger rules; `actor` is whoever (or whatever rule owner) caused it. */
 export interface RowEvent {
@@ -59,6 +61,10 @@ export interface ActionEnv {
   ownerRole: NonNullable<Access['role']>;
   /** Who caused the event; recorded by "record a user". */
   actor: string;
+  /** Extra {{variables}} for message templates, e.g. the approval outcome. */
+  vars?: Record<string, string>;
+  /** Id of the rule running, so approvals it sends can be traced back. */
+  ruleId?: string;
 }
 
 export interface ActionOutcome {
@@ -89,7 +95,7 @@ function requireOutward(env: ActionEnv): void {
 }
 
 function templateVars(env: ActionEnv): Record<string, string> {
-  return { sheet: env.sheet.name, link: `${env.cfg.publicBaseUrl}/sheets/${env.sheet.id}`, user: env.actor };
+  return { sheet: env.sheet.name, link: `${env.cfg.publicBaseUrl}/sheets/${env.sheet.id}`, user: env.actor, ...env.vars };
 }
 
 async function notify(a: Extract<AutomationAction, { type: 'notify' }>, env: ActionEnv): Promise<ActionOutcome> {
@@ -106,6 +112,58 @@ async function notify(a: Extract<AutomationAction, { type: 'notify' }>, env: Act
   for (const address of to) await env.email.send({ to: address, subject, text });
   await env.notifier?.automationAlert({ sheetId: env.sheet.id, rowId: env.rowId, owner: env.owner.email, recipients: to, subject, text }).catch(() => undefined);
   return { message: `Sent to ${to.length} recipient${to.length === 1 ? '' : 's'}.`, events: [] };
+}
+
+/** A scheduled alert: one email per person listing every matching row, instead of one email per row. */
+export async function notifyDigest(a: Extract<AutomationAction, { type: 'notify' }>, env: ActionEnv, rows: { rowId: string; values: Record<string, CellValue> }[]): Promise<ActionOutcome> {
+  requireOutward(env);
+  const byPerson = new Map<string, typeof rows>();
+  for (const r of rows) {
+    for (const email of resolveRecipients(a.recipients, { ...env, values: r.values })) byPerson.set(email, [...(byPerson.get(email) ?? []), r]);
+  }
+  if (!byPerson.size) return { message: 'No recipients with a valid email address; nothing sent.', events: [] };
+  const vars = templateVars(env);
+  const primary = env.columns.find((c) => c.isPrimary);
+  const shown = a.includeColumnIds === 'all' ? env.columns.filter((c) => !c.isPrimary) : env.columns.filter((c) => !c.isPrimary && a.includeColumnIds.includes(c.id));
+  for (const [to, mine] of byPerson) {
+    const subject = renderTemplate(a.subject, {}, vars).replace(/[\r\n]+/g, ' ').slice(0, 200) || `${env.sheet.name}: ${mine.length} row${mine.length === 1 ? '' : 's'} need attention`;
+    const lines = [renderTemplate(a.message, {}, vars), ''];
+    for (const r of mine.slice(0, MAX_DIGEST_ROWS)) {
+      const head = primary ? displayValue(r.values[primary.id]) : '';
+      const rest = shown.map((c) => [c.name, displayValue(r.values[c.id])] as const).filter(([, v]) => v !== '').map(([n, v]) => `${n}: ${v}`);
+      lines.push(`- ${[head, ...rest].filter(Boolean).join(' | ') || '(blank row)'}`);
+    }
+    if (mine.length > MAX_DIGEST_ROWS) lines.push(`...and ${mine.length - MAX_DIGEST_ROWS} more.`);
+    lines.push('', `Open the sheet: ${vars.link}`);
+    const text = lines.join('\n');
+    await env.email.send({ to, subject, text });
+    await env.notifier?.automationAlert({ sheetId: env.sheet.id, rowId: mine[0].rowId, owner: env.owner.email, recipients: [to], subject, text }).catch(() => undefined);
+  }
+  return { message: `Sent a list of ${rows.length} row${rows.length === 1 ? '' : 's'} to ${byPerson.size} recipient${byPerson.size === 1 ? '' : 's'}.`, events: [] };
+}
+
+async function requestApproval(a: Extract<AutomationAction, { type: 'request_approval' }>, env: ActionEnv): Promise<ActionOutcome> {
+  requireOutward(env);
+  const to = resolveRecipients(a.recipients, env);
+  if (!to.length) return { message: 'No approvers with a valid email address; nothing sent.', events: [] };
+  const primary = env.columns.find((c) => c.isPrimary);
+  const message = a.message ? renderTemplate(a.message, env.values, templateVars(env)).slice(0, 2000) : null;
+  const { events } = await createApproval(env, {
+    sheet: env.sheet,
+    rowId: env.rowId,
+    recipients: to,
+    message,
+    statusColumnId: a.statusColumnId || null,
+    expiresInDays: a.expiresInDays,
+    requestedBy: env.owner.email,
+    senderLabel: `${env.owner.displayName} (via an automation)`,
+    ruleId: env.ruleId ?? 'automation',
+    rowLabel: primary ? displayValue(env.values[primary.id]) : undefined,
+  });
+  return {
+    message: `Approval requested from ${to.length} ${to.length === 1 ? 'person' : 'people'}.`,
+    events: events.map((e) => ({ sheetId: e.sheetId, rowId: e.rowId, kind: 'changed' as const, changes: e.changes, actor: env.owner.email })),
+  };
 }
 
 async function requestUpdate(a: Extract<AutomationAction, { type: 'request_update' }>, env: ActionEnv): Promise<ActionOutcome> {
@@ -318,5 +376,7 @@ export async function executeAction(action: AutomationAction, env: ActionEnv, ti
       return setLocked(true, env);
     case 'unlock_row':
       return setLocked(false, env);
+    case 'request_approval':
+      return requestApproval(action, env);
   }
 }

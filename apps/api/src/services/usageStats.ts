@@ -11,8 +11,8 @@ export async function buildUsageStats(q: Queryable, configAdmins: string[], days
 
   const t = await one(
     q,
-    `SELECT (SELECT COUNT(*) FROM sheets) AS sheets, (SELECT COUNT(*) FROM reports) AS reports, (SELECT COUNT(*) FROM dashboards) AS dashboards,
-            (SELECT COUNT(*) FROM workspaces) AS workspaces, (SELECT COUNT(*) FROM sheet_rows) AS rows, (SELECT COUNT(*) FROM forms) AS forms,
+    `SELECT (SELECT COUNT(*) FROM sheets WHERE deleted_at IS NULL) AS sheets, (SELECT COUNT(*) FROM reports WHERE deleted_at IS NULL) AS reports, (SELECT COUNT(*) FROM dashboards WHERE deleted_at IS NULL) AS dashboards,
+            (SELECT COUNT(*) FROM workspaces WHERE deleted_at IS NULL) AS workspaces, (SELECT COUNT(*) FROM sheet_rows) AS rows, (SELECT COUNT(*) FROM forms) AS forms,
             (SELECT COUNT(*) FROM forms WHERE active AND settings->>'access' = 'public') AS public_forms, (SELECT COUNT(*) FROM automation_rules) AS rules`,
   );
   const u = await one(

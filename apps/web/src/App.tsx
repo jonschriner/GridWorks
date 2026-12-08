@@ -14,6 +14,13 @@ import { ReportBuilder } from './pages/ReportBuilder';
 import { ReportPage } from './pages/ReportPage';
 import { SheetPage } from './pages/SheetPage';
 import { UpdateRequestPage } from './pages/UpdateRequestPage';
+import { ProofReviewPage } from './pages/ProofReviewPage';
+import { TrashPage } from './pages/TrashPage';
+import { GroupsPage } from './pages/GroupsPage';
+import { ApiAccessPage } from './pages/ApiAccessPage';
+import { ApprovalPage } from './pages/ApprovalPage';
+import { GlobalSearch } from './components/GlobalSearch';
+import { resetFavorites } from './favorites';
 import { Link, usePath } from './router';
 
 export function App() {
@@ -22,6 +29,10 @@ export function App() {
   if (formToken) return <FormPage key={formToken} token={formToken} />;
   const publicToken = /^\/u\/([^/]+)$/.exec(path)?.[1];
   if (publicToken) return <UpdateRequestPage token={decodeURIComponent(publicToken)} />;
+  const proofToken = /^\/proof\/([^/]+)$/.exec(path)?.[1];
+  if (proofToken) return <ProofReviewPage token={decodeURIComponent(proofToken)} />;
+  const approveToken = /^\/approve\/([^/]+)$/.exec(path)?.[1];
+  if (approveToken) return <ApprovalPage token={decodeURIComponent(approveToken)} />;
   return <AuthedApp path={path} />;
 }
 
@@ -53,10 +64,19 @@ function AuthedApp({ path }: { path: string }) {
     api.me().then(setMe, (e) => setError(e.message));
   }, [auth, devUser]);
 
+  // Hooks must come before the early returns below.
+  const openedSheet = /^\/sheets\/([^/]+)/.exec(path)?.[1];
+  const openedKind = openedSheet ? 'sheet' : /^\/reports\/(?!new)[^/]+/.test(path) ? 'report' : /^\/dashboards\/[^/]+/.test(path) ? 'dashboard' : null;
+  const openedId = openedSheet ?? /^\/(?:reports|dashboards)\/([^/]+)/.exec(path)?.[1];
+  useEffect(() => {
+    if (me && openedKind && openedId && openedId !== 'new') api.recordRecent(openedKind, openedId).catch(() => undefined);
+  }, [me?.email, openedKind, openedId]);
+
   if (error) return <div className="page-error">{error}</div>;
   if (!cfg || !auth) return <div className="loading">Loading…</div>;
 
   const sheetId = /^\/sheets\/([^/]+)/.exec(path)?.[1];
+
   const reportM = /^\/reports\/([^/]+)(\/edit)?\/?$/.exec(path);
   const dashM = /^\/dashboards\/([^/]+)\/?$/.exec(path);
 
@@ -70,14 +90,19 @@ function AuthedApp({ path }: { path: string }) {
           <Link to="/">Sheets</Link>
           <Link to="/reports">Reports</Link>
           <Link to="/dashboards">Dashboards</Link>
+          {me?.userType === 'internal' && <Link to="/groups">Groups</Link>}
+          {me?.userType === 'internal' && <Link to="/api-access">API access</Link>}
+          <Link to="/trash">Trash</Link>
           {me?.isSystemAdmin && <Link to="/admin">Admin</Link>}
         </nav>
         <span className="spacer" />
+        {me && <GlobalSearch />}
         {auth.mode === 'dev' && devUser && (
           <UserSwitcher
             current={devUser}
             onChange={(email) => {
               auth.setDevUser?.(email);
+              resetFavorites();
               setDevUser(email);
             }}
           />
@@ -115,6 +140,12 @@ function AuthedApp({ path }: { path: string }) {
           <AdminPage me={me} path={path} />
         ) : sheetId ? (
           <SheetPage key={sheetId} sheetId={sheetId} me={me} internalDomains={cfg.internalDomains} />
+        ) : path === '/trash' ? (
+          <TrashPage />
+        ) : path === '/groups' ? (
+          <GroupsPage />
+        ) : path === '/api-access' && me.userType === 'internal' ? (
+          <ApiAccessPage isAdmin={!!me.isSystemAdmin} />
         ) : path === '/reports' ? (
           <AssetList type="report" me={me} />
         ) : path === '/reports/new' ? (

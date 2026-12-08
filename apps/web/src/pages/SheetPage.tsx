@@ -52,8 +52,7 @@ import {
   type SheetSettings,
   type SortKey,
   type StylePatch,
-  type ViewState,
-} from '@gridworks/shared';
+  type ViewState, isCalculatedType, isSystemType } from '@gridworks/shared';
 import { api, type Contact, type FormatPatch, type RowsOrDelta } from '../api';
 
 type RowsUpdate = Row[] | ((prev: Row[]) => Row[]);
@@ -78,6 +77,7 @@ import { useSheetRealtime } from '../realtime/useSheetRealtime';
 import { GanttView } from '../components/GanttView';
 import { Grid, type RowCommand, type Selection } from '../components/Grid';
 import { RowPanel } from '../components/RowPanel';
+import { FavoriteStar } from '../components/FavoriteStar';
 import { ShareDialog } from '../components/ShareDialog';
 import { SortDialog } from '../components/SortDialog';
 import { SummaryPanel } from '../components/SummaryPanel';
@@ -257,6 +257,26 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
     setToast(msg);
     setTimeout(() => setToast((t) => (t === msg ? null : t)), 6000);
   };
+  const editLink = async () => {
+    if (!data || !selected || !perm.editCells) return;
+    const col = data.columns.find((c) => c.id === selected.colId);
+    if (!col || !['text', 'number', 'date'].includes(col.type)) return flash('Links can be added to text, number and date cells.');
+    const current = data.cellLinks?.[selected.rowId]?.[selected.colId] ?? '';
+    const next = window.prompt('Link address (https://, or an email address). Leave empty to remove the link.', current);
+    if (next === null || next.trim() === current) return;
+    const r = await guard(() => api.setCellLink(sheetId, selected.rowId, selected.colId, next.trim() === '' ? null : next));
+    if (!r) return;
+    setData((d) => {
+      if (!d) return d;
+      const links = { ...(d.cellLinks ?? {}) };
+      const forRow = { ...(links[r.rowId] ?? {}) };
+      if (r.url) forRow[r.columnId] = r.url;
+      else delete forRow[r.columnId];
+      if (Object.keys(forRow).length) links[r.rowId] = forRow;
+      else delete links[r.rowId];
+      return { ...d, cellLinks: links };
+    });
+  };
   const guard = async <T,>(fn: () => Promise<T>): Promise<T | undefined> => {
     try {
       return await fn();
@@ -423,7 +443,7 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
   const selectedCol = columns.find((c) => c.id === selected?.colId) ?? null;
   useEffect(() => {
     if (!selectedRow || !selectedCol) return setFormulaText('');
-    setFormulaText(selectedCol.type === 'formula' ? `=${selectedCol.formula ?? ''}` : editorText(selectedCol, selectedRow.cells[selectedCol.id]));
+    setFormulaText(selectedCol.type === 'formula' ? `=${selectedCol.formula ?? ''}` : isSystemType(selectedCol.type) ? String(selectedRow.values[selectedCol.id] ?? '') : editorText(selectedCol, selectedRow.cells[selectedCol.id]));
   }, [selectedRow, selectedCol]);
 
   if (loadError) {
@@ -744,6 +764,7 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
           Sheets
         </Link>
         <span className="crumb-sep">/</span>
+        <FavoriteStar kind="sheet" id={sheetId} name={data.sheet.name} />
         <h1
           className={perm.rename ? 'editable' : ''}
           title={perm.rename ? 'Click to rename' : undefined}
@@ -895,6 +916,9 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
             disabled={!perm.editCells || !selected}
             onApply={applyFormat}
           />
+          <button onClick={editLink} disabled={!perm.editCells || !selected} title="Add, change or remove a hyperlink on the selected cell (Ctrl+K)">
+            Link
+          </button>
           <button onClick={() => setCfOpen(true)} title="Highlight rows and cells automatically based on their values">
             Conditional formatting
           </button>
@@ -908,7 +932,7 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
           <span className="cell-ref">{selectedCol ? `${selectedCol.name}${selected ? ` · row ${rowNumbers.get(selected.rowId)}` : ''}` : ''}</span>
           <input
             value={formulaText}
-            disabled={!selectedCol || !selectedRow || selectedCol.type === 'formula' || !perm.editCells}
+            disabled={!selectedCol || !selectedRow || isCalculatedType(selectedCol.type) || !perm.editCells || (!!selectedCol.options.locked && !perm.editColumns)}
             placeholder={selectedCol?.type === 'formula' ? '' : 'Select a cell. Type a value or a formula like =SUM(CHILDREN())'}
             onChange={(e) => setFormulaText(e.target.value)}
             onKeyDown={(e) => {
@@ -919,6 +943,8 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
             aria-label="Formula bar"
           />
           {selectedCol?.type === 'formula' && <span className="muted small">column formula</span>}
+          {selectedCol && isSystemType(selectedCol.type) && <span className="muted small">system column</span>}
+          {selectedCol?.options.locked && <span className="muted small">locked column</span>}
         </div>
       )}
 
@@ -947,6 +973,9 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
               onUndo={() => stepHistory('undo')}
               onRedo={() => stepHistory('redo')}
               canEdit={perm.editCells}
+              canEditLocked={perm.editColumns}
+              links={data.cellLinks}
+              onLink={editLink}
               canEditColumns={perm.editColumns}
               contacts={contacts}
               onCommit={commitCell}

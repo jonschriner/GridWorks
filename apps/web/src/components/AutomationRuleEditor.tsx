@@ -6,13 +6,18 @@ import {
   DEFAULT_REQUEST_EXPIRY_DAYS,
   MAX_ACTIONS,
   OP_LABELS,
+  APPROVAL_TRIGGER_OUTCOMES,
   ROW_TRIGGER_TYPES,
+  SCHEDULE_FREQUENCIES,
+  WEEKDAY_NAMES,
   isTransitionOp,
   opTakesValue,
   opTakesValues,
   type ActionType,
   type AutomationAction,
+  type ApprovalTriggerOutcome,
   type AutomationDefinition,
+  type AutomationTrigger,
   type CellRaw,
   type Column,
   type Condition,
@@ -29,12 +34,18 @@ export interface SheetChoice {
   name: string;
 }
 
-const TRIGGER_LABELS: Record<RowTriggerType | 'date_reached', string> = {
+type TriggerKind = RowTriggerType | 'date_reached' | 'scheduled' | 'approval_decided';
+const TRIGGER_KINDS: TriggerKind[] = [...ROW_TRIGGER_TYPES, 'date_reached', 'scheduled', 'approval_decided'];
+const TRIGGER_LABELS: Record<TriggerKind, string> = {
   row_added: 'When rows are added',
   row_changed: 'When rows are changed',
   row_added_or_changed: 'When rows are added or changed',
   date_reached: 'When a date is reached',
+  scheduled: 'On a schedule (daily, weekly or monthly)',
+  approval_decided: 'When an approval is decided',
 };
+const OUTCOME_LABELS: Record<ApprovalTriggerOutcome, string> = { approved: 'approved by everyone', declined: 'declined by anyone', any: 'approved or declined' };
+const FREQUENCY_LABELS = { daily: 'Every day', weekly: 'Every week', monthly: 'Every month' } as const;
 
 export const blankDefinition = (columns: Column[]): AutomationDefinition => ({
   trigger: { type: 'row_changed', when: { match: 'all', conditions: [] } },
@@ -55,6 +66,8 @@ function defaultAction(type: ActionType, columns: Column[]): AutomationAction {
       return { type, columnIds: [] };
     case 'record':
       return { type, columnId: columns.find((c) => c.type === 'date')?.id ?? first, what: 'date' };
+    case 'request_approval':
+      return { type, recipients: [], message: '', statusColumnId: '', expiresInDays: DEFAULT_REQUEST_EXPIRY_DAYS };
     case 'move_row':
     case 'copy_row':
       return { type, destination: { sheetId: null, position: 'bottom' } };
@@ -64,10 +77,10 @@ function defaultAction(type: ActionType, columns: Column[]): AutomationAction {
   }
 }
 
-function ColumnSelect({ label, columns, value, onChange, only }: { label: string; columns: Column[]; value: string; onChange: (id: string) => void; only?: (c: Column) => boolean }) {
+function ColumnSelect({ label, columns, value, onChange, only, placeholder = 'Choose a column…' }: { label: string; columns: Column[]; value: string; onChange: (id: string) => void; only?: (c: Column) => boolean; placeholder?: string }) {
   return (
     <select aria-label={label} value={value} onChange={(e) => onChange(e.target.value)}>
-      <option value="">Choose a column…</option>
+      <option value="">{placeholder}</option>
       {columns.filter((c) => !only || only(c) || c.id === value).map((c) => (
         <option key={c.id} value={c.id}>
           {c.name}
@@ -241,6 +254,21 @@ function ActionEditor({ action, columns, sheets, onChange, onRemove }: { action:
           </label>
         </>
       )}
+      {action.type === 'request_approval' && (
+        <>
+          <RecipientsEditor recipients={action.recipients} columns={columns} onChange={(recipients) => onChange({ ...action, recipients })} />
+          <textarea aria-label="Message" rows={2} placeholder="Message to the approvers" value={templateToText(action.message, columns)} onChange={(e) => onChange({ ...action, message: textToTemplate(e.target.value, columns) })} />
+          <label>
+            Keep the status in{' '}
+            <ColumnSelect label="Status column" columns={columns} only={(c) => (c.type === 'text' || c.type === 'dropdown') && !c.isPrimary} value={action.statusColumnId} onChange={(statusColumnId) => onChange({ ...action, statusColumnId })} placeholder="No column" />
+          </label>
+          <label>
+            Link expires after{' '}
+            <input type="number" min={1} max={60} value={action.expiresInDays} onChange={(e) => onChange({ ...action, expiresInDays: Number(e.target.value) || DEFAULT_REQUEST_EXPIRY_DAYS })} /> days
+          </label>
+          <p className="muted">Everyone must approve; one decline settles it. The status column shows Pending, Approved or Declined (a dropdown needs those three choices). Leave it unchosen to skip that.</p>
+        </>
+      )}
       {action.type === 'set_cell' && (
         <div className="auto-row">
           <ColumnSelect label="Column to change" columns={columns} only={(c) => c.type !== 'formula'} value={action.columnId} onChange={(columnId) => onChange({ ...action, columnId, value: null })} />
@@ -325,11 +353,14 @@ export function AutomationRuleEditor({ columns, sheets, initial, onSave, onCance
   const dateCols = columns.filter((c) => c.type === 'date' || c.type === 'formula');
   const t = def.trigger;
 
-  const changeTrigger = (type: RowTriggerType | 'date_reached') =>
-    setDef({
-      ...def,
-      trigger: type === 'date_reached' ? { type, columnId: dateCols[0]?.id ?? '', offsetDays: 0, time: '09:00' } : { type, when: t.type === 'date_reached' ? { match: 'all', conditions: [] } : t.when },
-    });
+  const changeTrigger = (type: TriggerKind) => {
+    let trigger: AutomationTrigger;
+    if (type === 'date_reached') trigger = { type, columnId: dateCols[0]?.id ?? '', offsetDays: 0, time: '09:00' };
+    else if (type === 'scheduled') trigger = { type, frequency: 'daily', weekdays: [], dayOfMonth: 1, time: '08:00' };
+    else if (type === 'approval_decided') trigger = { type, outcome: 'any' };
+    else trigger = { type, when: 'when' in t ? t.when : { match: 'all', conditions: [] } };
+    setDef({ ...def, trigger });
+  };
 
   const save = async () => {
     setError(null);
@@ -362,8 +393,8 @@ export function AutomationRuleEditor({ columns, sheets, initial, onSave, onCance
 
       <section aria-label="Trigger">
         <h3>1 · Trigger</h3>
-        <select aria-label="Trigger type" value={t.type} onChange={(e) => changeTrigger(e.target.value as RowTriggerType | 'date_reached')}>
-          {[...ROW_TRIGGER_TYPES, 'date_reached' as const].map((k) => (
+        <select aria-label="Trigger type" value={t.type} onChange={(e) => changeTrigger(e.target.value as TriggerKind)}>
+          {TRIGGER_KINDS.map((k) => (
             <option key={k} value={k}>
               {TRIGGER_LABELS[k]}
             </option>
@@ -381,6 +412,55 @@ export function AutomationRuleEditor({ columns, sheets, initial, onSave, onCance
             <ColumnSelect label="Date column" columns={columns} only={(c) => c.type === 'date' || c.type === 'formula'} value={t.columnId} onChange={(columnId) => setDef({ ...def, trigger: { ...t, columnId } })} />
             <span>at</span>
             <input aria-label="Time" type="time" value={t.time} onChange={(e) => setDef({ ...def, trigger: { ...t, time: e.target.value } })} />
+          </div>
+        ) : t.type === 'scheduled' ? (
+          <div className="auto-schedule">
+            <div className="auto-row">
+              <select aria-label="Frequency" value={t.frequency} onChange={(e) => setDef({ ...def, trigger: { ...t, frequency: e.target.value as typeof t.frequency, weekdays: e.target.value === 'weekly' && t.weekdays.length === 0 ? [1] : t.weekdays } })}>
+                {SCHEDULE_FREQUENCIES.map((f) => (
+                  <option key={f} value={f}>
+                    {FREQUENCY_LABELS[f]}
+                  </option>
+                ))}
+              </select>
+              <span>at</span>
+              <input aria-label="Time" type="time" value={t.time} onChange={(e) => setDef({ ...def, trigger: { ...t, time: e.target.value } })} />
+              {t.frequency === 'monthly' && (
+                <label>
+                  on day{' '}
+                  <select aria-label="Day of the month" value={t.dayOfMonth} onChange={(e) => setDef({ ...def, trigger: { ...t, dayOfMonth: Number(e.target.value) } })}>
+                    {Array.from({ length: 30 }, (_, i) => i + 1).map((d) => (
+                      <option key={d} value={d}>
+                        {d}
+                      </option>
+                    ))}
+                    <option value={31}>the last day</option>
+                  </select>
+                </label>
+              )}
+            </div>
+            {t.frequency === 'weekly' && (
+              <div className="auto-row" role="group" aria-label="Days of the week">
+                {WEEKDAY_NAMES.map((n, d) => (
+                  <label key={n} className="auto-check">
+                    <input type="checkbox" checked={t.weekdays.includes(d)} onChange={(e) => setDef({ ...def, trigger: { ...t, weekdays: e.target.checked ? [...t.weekdays, d].sort() : t.weekdays.filter((x) => x !== d) } })} /> {n.slice(0, 3)}
+                  </label>
+                ))}
+              </div>
+            )}
+            <p className="muted">Acts on every row that meets the conditions below. An alert is sent as one list per person, not one email per row.</p>
+          </div>
+        ) : t.type === 'approval_decided' ? (
+          <div className="auto-row">
+            <span>When a request on a row is</span>
+            <select aria-label="Approval outcome" value={t.outcome} onChange={(e) => setDef({ ...def, trigger: { ...t, outcome: e.target.value as ApprovalTriggerOutcome } })}>
+              {APPROVAL_TRIGGER_OUTCOMES.map((o) => (
+                <option key={o} value={o}>
+                  {OUTCOME_LABELS[o]}
+                </option>
+              ))}
+            </select>
+            <p className="muted">Messages can use {'{{approval}}'}, {'{{approver}}'} and {'{{approvalComment}}'}.</p>
           </div>
         ) : (
           <ConditionList group={t.when} columns={columns} transitions onChange={(when) => setDef({ ...def, trigger: { ...t, when } })} addLabel="Add a trigger condition (e.g. Status changes to …)" />

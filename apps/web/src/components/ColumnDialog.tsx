@@ -1,5 +1,17 @@
 import { useRef, useState } from 'react';
-import { COLUMN_TYPES, SUPPORTED_FUNCTIONS, type Column, type ColumnOptions, type ColumnType } from '@gridworks/shared';
+import {
+  COLUMN_TYPES,
+  SUPPORTED_FUNCTIONS,
+  SYMBOL_SETS,
+  formatAutoNumber,
+  isCalculatedType,
+  isSystemType,
+  symbolDefaultChoices,
+  symbolSet,
+  type Column,
+  type ColumnOptions,
+  type ColumnType,
+} from '@gridworks/shared';
 import { CrossSheetRefDialog } from './CrossSheetRefDialog';
 import { ErrorNote, Modal } from './Modal';
 
@@ -24,16 +36,39 @@ const TYPE_LABELS: Record<ColumnType, string> = {
   contact: 'Contact (email)',
   percent: 'Percent',
   formula: 'Column formula',
+  autoNumber: 'Auto-number',
+  createdBy: 'Created by',
+  createdAt: 'Created date',
+  modifiedBy: 'Modified by',
+  modifiedAt: 'Modified date',
+};
+
+const SYSTEM_HELP: Record<string, string> = {
+  autoNumber: 'Numbers every row automatically, in the order rows were added. Numbers are never reused.',
+  createdBy: 'Shows who added the row. It fills in by itself and cannot be edited.',
+  createdAt: 'Shows when the row was added. It fills in by itself and cannot be edited.',
+  modifiedBy: 'Shows who last changed the row. It updates by itself and cannot be edited.',
+  modifiedAt: 'Shows when the row was last changed. It updates by itself and cannot be edited.',
 };
 
 export function ColumnDialog({ column, columns, sheetId, canEdit, onClose, onSave, onDelete, onMove }: Props) {
+  const o = column?.options ?? {};
   const [name, setName] = useState(column?.name ?? '');
   const [type, setType] = useState<ColumnType>(column?.type ?? 'text');
-  const [choices, setChoices] = useState((column?.options.choices ?? []).join('\n'));
+  const [choices, setChoices] = useState((o.choices ?? []).join('\n'));
   const [formula, setFormula] = useState(column?.formula ?? '');
-  const [format, setFormat] = useState<ColumnOptions['format']>(column?.options.format ?? 'number');
-  const [currency, setCurrency] = useState(!!column?.options.currency);
-  const [noSeparators, setNoSeparators] = useState(column ? !!column.options.noSeparators : false);
+  const [format, setFormat] = useState<ColumnOptions['format']>(o.format ?? 'number');
+  const [currency, setCurrency] = useState(!!o.currency);
+  const [noSeparators, setNoSeparators] = useState(column ? !!o.noSeparators : false);
+  const [multi, setMulti] = useState(!!o.multi);
+  const [restrict, setRestrict] = useState(o.restrict !== false);
+  const [locked, setLocked] = useState(!!o.locked);
+  const [symbol, setSymbol] = useState(o.symbol ?? '');
+  const [contactList, setContactList] = useState((o.contactChoices ?? []).join('\n'));
+  const [prefix, setPrefix] = useState(o.autoNumber?.prefix ?? '');
+  const [suffix, setSuffix] = useState(o.autoNumber?.suffix ?? '');
+  const [digits, setDigits] = useState(String(o.autoNumber?.digits ?? 0));
+  const [start, setStart] = useState(String(o.autoNumber?.start ?? 1));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [refDialog, setRefDialog] = useState(false);
@@ -58,17 +93,42 @@ export function ColumnDialog({ column, columns, sheetId, canEdit, onClose, onSav
     }
   };
 
+  const lines = (s: string) => s.split('\n').map((c) => c.trim()).filter(Boolean);
+  const symbolsFor = SYMBOL_SETS.filter((s) => s.type === type);
+  const pickSymbol = (id: string) => {
+    setSymbol(id);
+    const defaults = symbolDefaultChoices(id);
+    const known = SYMBOL_SETS.filter((s) => s.type === 'dropdown').map((s) => s.levels.map((l) => l.label).join('\n'));
+    if (type === 'dropdown' && defaults.length && (!choices.trim() || known.includes(choices.trim()))) setChoices(defaults.join('\n'));
+  };
+
   const save = () =>
     run(() => {
       const options: ColumnOptions = {};
-      if (type === 'dropdown') options.choices = choices.split('\n').map((c) => c.trim()).filter(Boolean);
+      if (type === 'dropdown') {
+        options.choices = lines(choices);
+        if (multi) options.multi = true;
+        if (!restrict) options.restrict = false;
+      }
+      if (type === 'contact') {
+        if (multi) options.multi = true;
+        const list = lines(contactList);
+        if (list.length) options.contactChoices = list;
+        if (!restrict) options.restrict = false;
+      }
+      if (symbol && symbolSet(symbol)?.type === type) options.symbol = symbol;
+      if (type === 'autoNumber') {
+        options.autoNumber = { prefix: prefix || undefined, suffix: suffix || undefined, digits: Number(digits) || 0, start: Number(start) || 1 };
+      }
       if (type === 'formula') options.format = format;
       if (type === 'number' && currency) options.currency = true;
       if ((type === 'number' || type === 'formula') && noSeparators) options.noSeparators = true;
+      if (locked && !isCalculatedType(type)) options.locked = true;
       return onSave({ name: name.trim(), type, options, formula: type === 'formula' ? formula.replace(/^=/, '') : undefined });
     });
 
   const idx = column ? columns.findIndex((c) => c.id === column.id) : -1;
+  const preview = type === 'autoNumber' ? [1, 2, 3].map((n) => String(formatAutoNumber({ prefix, suffix, digits: Number(digits) || 0, start: Number(start) || 1 }, n))).join(', ') : '';
   return (
     <Modal title={column ? `Column: ${column.name}` : 'Add column'} onClose={onClose}>
       {!canEdit && <p className="muted">Only sheet admins can change columns.</p>}
@@ -78,20 +138,101 @@ export function ColumnDialog({ column, columns, sheetId, canEdit, onClose, onSav
       </label>
       <label className="field">
         <span>Type</span>
-        <select value={type} onChange={(e) => setType(e.target.value as ColumnType)} disabled={!canEdit || column?.isPrimary}>
-          {COLUMN_TYPES.map((t) => (
+        <select
+          value={type}
+          onChange={(e) => {
+            setType(e.target.value as ColumnType);
+            setSymbol('');
+          }}
+          disabled={!canEdit || column?.isPrimary}
+        >
+          {COLUMN_TYPES.filter((t) => !isSystemType(t)).map((t) => (
             <option key={t} value={t} disabled={column?.isPrimary && (t === 'formula' || t === 'checkbox')}>
               {TYPE_LABELS[t]}
             </option>
           ))}
+          <optgroup label="System columns (filled in automatically)">
+            {COLUMN_TYPES.filter(isSystemType).map((t) => (
+              <option key={t} value={t} disabled={column?.isPrimary}>
+                {TYPE_LABELS[t]}
+              </option>
+            ))}
+          </optgroup>
         </select>
       </label>
+      {isSystemType(type) && <p className="muted">{SYSTEM_HELP[type]}</p>}
+
+      {type === 'autoNumber' && (
+        <>
+          <div className="field-row">
+            <label className="field">
+              <span>Prefix</span>
+              <input value={prefix} maxLength={20} onChange={(e) => setPrefix(e.target.value)} disabled={!canEdit} placeholder="REQ-" />
+            </label>
+            <label className="field">
+              <span>Suffix</span>
+              <input value={suffix} maxLength={20} onChange={(e) => setSuffix(e.target.value)} disabled={!canEdit} />
+            </label>
+            <label className="field">
+              <span>Digits</span>
+              <input type="number" min={0} max={12} value={digits} onChange={(e) => setDigits(e.target.value)} disabled={!canEdit} title="Pad with zeros to this many digits (0 = no padding)" />
+            </label>
+            <label className="field">
+              <span>Start at</span>
+              <input type="number" min={0} value={start} onChange={(e) => setStart(e.target.value)} disabled={!canEdit} />
+            </label>
+          </div>
+          <p className="muted">Looks like: {preview}</p>
+        </>
+      )}
+
       {type === 'dropdown' && (
+        <>
+          <label className="field">
+            <span>Options (one per line)</span>
+            <textarea rows={5} value={choices} onChange={(e) => setChoices(e.target.value)} disabled={!canEdit} />
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={multi} onChange={(e) => setMulti(e.target.checked)} disabled={!canEdit} /> Allow several selections in one cell
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={restrict} onChange={(e) => setRestrict(e.target.checked)} disabled={!canEdit} /> Only accept values from this list
+          </label>
+        </>
+      )}
+      {type === 'contact' && (
+        <>
+          <label className="check">
+            <input type="checkbox" checked={multi} onChange={(e) => setMulti(e.target.checked)} disabled={!canEdit} /> Allow several people in one cell
+          </label>
+          <label className="field">
+            <span>Contact list (optional, one email per line)</span>
+            <textarea rows={4} value={contactList} onChange={(e) => setContactList(e.target.value)} disabled={!canEdit} placeholder="Leave empty to offer everyone on the sheet" />
+          </label>
+          {lines(contactList).length > 0 && (
+            <label className="check">
+              <input type="checkbox" checked={restrict} onChange={(e) => setRestrict(e.target.checked)} disabled={!canEdit} /> Only accept people from this list
+            </label>
+          )}
+        </>
+      )}
+      {symbolsFor.length > 0 && (
         <label className="field">
-          <span>Options (one per line)</span>
-          <textarea rows={5} value={choices} onChange={(e) => setChoices(e.target.value)} disabled={!canEdit} />
+          <span>Show as symbols</span>
+          <select value={symbol} onChange={(e) => pickSymbol(e.target.value)} disabled={!canEdit}>
+            <option value="">No, show the value</option>
+            {symbolsFor.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.levels.map((l) => l.glyph).filter((g, i, a) => a.indexOf(g) === i).join(' ')} {s.label}
+              </option>
+            ))}
+          </select>
         </label>
       )}
+      {symbol && symbolSet(symbol)?.type === 'dropdown' && type === 'dropdown' && (
+        <p className="muted">Symbols are assigned to the options in order: {symbolSet(symbol)!.levels.map((l, i) => `${i + 1} ${l.glyph}`).join('  ')}</p>
+      )}
+
       {type === 'number' && (
         <label className="check">
           <input type="checkbox" checked={currency} onChange={(e) => setCurrency(e.target.checked)} disabled={!canEdit} /> Show as currency
@@ -140,6 +281,11 @@ export function ColumnDialog({ column, columns, sheetId, canEdit, onClose, onSav
           </details>
         </>
       )}
+      {!isCalculatedType(type) && (
+        <label className="check">
+          <input type="checkbox" checked={locked} onChange={(e) => setLocked(e.target.checked)} disabled={!canEdit} /> Lock this column (only sheet admins can change its values)
+        </label>
+      )}
       {refDialog && sheetId && (
         <CrossSheetRefDialog
           sheetId={sheetId}
@@ -162,7 +308,7 @@ export function ColumnDialog({ column, columns, sheetId, canEdit, onClose, onSav
             </button>
           </>
         )}
-        {column && canEdit && !column.isPrimary && type !== 'formula' && type !== 'checkbox' && (
+        {column && canEdit && !column.isPrimary && !isCalculatedType(type) && type !== 'checkbox' && (
           <button disabled={busy} onClick={() => run(() => onSave({ name: name.trim(), type, options: column.options, isPrimary: true }))}>
             Make primary
           </button>

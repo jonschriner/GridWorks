@@ -214,6 +214,42 @@ export class NotificationService {
     });
   }
 
+  /** A reviewer approved a proof or sent it back: tell whoever uploaded it and whoever asked for the review. */
+  async proofDecided(opts: { sheetId: string; rowId: string; proofName: string; recipients: string[]; reviewer: string; decision: 'approved' | 'changes_requested' }): Promise<void> {
+    const sheet = await getSheetRecord(this.deps.db, opts.sheetId);
+    if (!sheet) return;
+    const verb = opts.decision === 'approved' ? 'approved' : 'requested changes to';
+    for (const to of new Set(opts.recipients.map((r) => r.toLowerCase()))) {
+      if (!(await this.canView(to, opts.sheetId))) continue;
+      await this.create({
+        type: 'proof',
+        recipient: to,
+        actorEmail: opts.reviewer,
+        sheetId: opts.sheetId,
+        rowId: opts.rowId,
+        title: `${await this.actorName(opts.reviewer)} ${verb} the proof "${opts.proofName}" in "${sheet.name}"`,
+        link: this.linkFor(opts.sheetId, opts.rowId),
+      });
+    }
+  }
+
+  /** An approval request was settled: tell whoever asked for it. */
+  async approvalDecided(opts: { sheetId: string; rowId: string; recipient: string; approver: string; outcome: 'approved' | 'declined'; comment: string | null }): Promise<void> {
+    const sheet = await getSheetRecord(this.deps.db, opts.sheetId);
+    if (!sheet || !(await this.canView(opts.recipient, opts.sheetId))) return;
+    const label = await this.primaryLabel(opts.sheetId, opts.rowId);
+    await this.create({
+      type: 'approval',
+      recipient: opts.recipient,
+      actorEmail: opts.approver,
+      sheetId: opts.sheetId,
+      rowId: opts.rowId,
+      title: `${opts.outcome === 'approved' ? 'Approved' : 'Declined'}: ${label || 'a row'} in "${sheet.name}"`,
+      body: opts.comment ? `${opts.approver}: ${opts.comment}` : `Decided by ${opts.approver}.`,
+      link: this.linkFor(opts.sheetId, opts.rowId),
+    });
+  }
+
   async shared(opts: { kind: 'sheet' | 'workspace'; id: string; name: string; grantee: string; granter: AuthUser; role: string }): Promise<void> {
     await this.create({
       type: 'share',
@@ -234,7 +270,7 @@ export class NotificationService {
     }
   }
 
-  async automationFailed(opts: { sheetId: string; rowId: string; owner: string; ruleName: string; error: string }): Promise<void> {
+  async automationFailed(opts: { sheetId: string; rowId: string | null; owner: string; ruleName: string; error: string }): Promise<void> {
     const sheet = await getSheetRecord(this.deps.db, opts.sheetId);
     if (!sheet || !(await this.canView(opts.owner, opts.sheetId))) return;
     await this.create({

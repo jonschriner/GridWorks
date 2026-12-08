@@ -13,6 +13,8 @@ export interface AuthUser {
   issuer: IssuerKind;
   /** Resolved per request by services/adminIdentity (never cached with the user). */
   isSystemAdmin?: boolean;
+  /** Set when the request was authenticated with a personal API token instead of a sign-in. */
+  viaToken?: { id: string; scope: 'read' | 'write' };
 }
 
 export const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;

@@ -31,8 +31,10 @@ export async function listRules(q: Queryable, sheetId: string, enabledOnly = fal
   return rows.map(mapRule);
 }
 
+/** Rules that fire by the clock (a date reached, or a schedule) rather than by a row event. */
 export async function listDateRules(q: Queryable): Promise<StoredRule[]> {
-  const rows = await q.query<Record<string, unknown>>(`SELECT * FROM automation_rules WHERE enabled AND definition->'trigger'->>'type' = 'date_reached' ORDER BY created_at, id`);
+  const rows = await q.query<Record<string, unknown>>(`SELECT * FROM automation_rules WHERE enabled AND definition->'trigger'->>'type' IN ('date_reached', 'scheduled')
+       AND sheet_id IN (SELECT s.id FROM sheets s JOIN workspaces w ON w.id = s.workspace_id WHERE s.deleted_at IS NULL AND w.deleted_at IS NULL) ORDER BY created_at, id`);
   return rows.map(mapRule);
 }
 

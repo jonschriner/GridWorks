@@ -166,7 +166,7 @@ export function groupRows<T extends ValueRow>(
     return {
       columnId: col.id,
       key: p.id,
-      label: displayLabel(b.value, col.type === 'contact' ? contactNames : undefined),
+      label: displayLabel(b.value, col.type === 'contact' || col.type === 'createdBy' || col.type === 'modifiedBy' ? contactNames : undefined),
       depth,
       rows: b.rows,
       children: rest.length ? groupRows(b.rows, columns, rest, summaries, contactNames, depth + 1) : [],
@@ -266,7 +266,7 @@ export function buildChartData(rows: readonly ValueRow[], columns: readonly Type
       const d = dayKey(v);
       return d ? (col === cat ? bucketDate(d, bucket) : d) : BLANK_LABEL;
     }
-    return displayLabel(v, col.type === 'contact' ? contactNames : undefined);
+    return displayLabel(v, col.type === 'contact' || col.type === 'createdBy' || col.type === 'modifiedBy' ? contactNames : undefined);
   };
 
   const categories: string[] = [];

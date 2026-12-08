@@ -13,6 +13,7 @@
     "@azure/msal-browser": "^3.27.0",
     "@gridworks/shared": "0.1.0",
     "@tanstack/react-table": "^8.20.5",
+    "pdfjs-dist": "^4.10.38",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },

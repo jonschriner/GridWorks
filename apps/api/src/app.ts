@@ -15,6 +15,17 @@ import { realtimeRoutes } from './routes/realtime.js';
 import { shareRoutes } from './routes/shares.js';
 import { sheetRoutes } from './routes/sheets.js';
 import { updateRequestRoutes } from './routes/updateRequests.js';
+import { proofRoutes } from './routes/proofs.js';
+import { linkRoutes } from './routes/links.js';
+import { lifecycleRoutes } from './routes/lifecycle.js';
+import { groupRoutes } from './routes/groups.js';
+import { browseRoutes } from './routes/browse.js';
+import { folderRoutes } from './routes/folders.js';
+import { tokenRoutes } from './routes/tokens.js';
+import { webhookRoutes } from './routes/webhooks.js';
+import { connectorRoutes } from './routes/connector.js';
+import { approvalRoutes } from './routes/approvals.js';
+import { authenticateToken } from './services/apiTokens.js';
 import { automationRoutes } from './routes/automations.js';
 import { workspaceRoutes } from './routes/workspaces.js';
 import { xrefRoutes } from './routes/xrefs.js';
@@ -50,7 +61,8 @@ export async function buildApp(ctx: AppContext, opts: BuildOptions = {}): Promis
     const path = (req.url ?? '').split('?')[0];
     if (!path.startsWith('/api/')) return;
     if (PUBLIC_PREFIXES.some((p) => path === p || path.startsWith(p))) return;
-    req.user = await identify(ctx, await ctx.auth.authenticate(req.headers));
+    const bearer = /^Bearer (gwt_\S+)$/.exec(String(req.headers.authorization ?? ''));
+    req.user = bearer ? await identify(ctx, await authenticateToken(ctx.db, bearer[1], req.method, path)) : await identify(ctx, await ctx.auth.authenticate(req.headers));
   });
 
   app.addHook('preHandler', (req, _reply, done) => {
@@ -95,6 +107,16 @@ export async function buildApp(ctx: AppContext, opts: BuildOptions = {}): Promis
   filterRoutes(app, ctx);
   viewRoutes(app, ctx);
   updateRequestRoutes(app, ctx);
+  proofRoutes(app, ctx);
+  linkRoutes(app, ctx);
+  lifecycleRoutes(app, ctx);
+  groupRoutes(app, ctx);
+  browseRoutes(app, ctx);
+  folderRoutes(app, ctx);
+  tokenRoutes(app, ctx);
+  webhookRoutes(app, ctx);
+  connectorRoutes(app, ctx);
+  approvalRoutes(app, ctx);
   formRoutes(app, ctx, opts.forms);
   automationRoutes(app, ctx);
   importExportRoutes(app, ctx);

@@ -1,4 +1,4 @@
-import { ACTION_LABELS, OP_LABELS, opTakesValue, opTakesValues, type AutomationAction, type AutomationDefinition, type Column, type Condition, type ConditionGroup } from '@gridworks/shared';
+import { ACTION_LABELS, OP_LABELS, WEEKDAY_NAMES, opTakesValue, opTakesValues, type AutomationAction, type AutomationDefinition, type Column, type Condition, type ConditionGroup } from '@gridworks/shared';
 
 const colName = (columns: Column[], id: string) => (columns.find((c) => c.id === id)?.name ?? (id ? 'a deleted column' : 'a column (not chosen)'));
 const val = (v: unknown) => `"${v === null || v === undefined ? '' : String(v)}"`;
@@ -18,6 +18,11 @@ export function describeTrigger(def: AutomationDefinition, columns: Column[]): s
     const when = n === 0 ? 'On' : `${n} day${n === 1 ? '' : 's'} ${t.offsetDays < 0 ? 'before' : 'after'}`;
     return `${when} the date in "${colName(columns, t.columnId)}" at ${t.time}`;
   }
+  if (t.type === 'scheduled') {
+    const days = t.frequency === 'weekly' ? ` on ${t.weekdays.map((d) => WEEKDAY_NAMES[d]?.slice(0, 3)).join(', ')}` : t.frequency === 'monthly' ? ` on ${t.dayOfMonth === 31 ? 'the last day' : `day ${t.dayOfMonth}`} of the month` : '';
+    return `${t.frequency === 'daily' ? 'Every day' : t.frequency === 'weekly' ? 'Every week' : 'Every month'}${days} at ${t.time}, for rows${def.conditions.conditions.length ? ` where ${describeGroup(def.conditions, columns)}` : ''}`;
+  }
+  if (t.type === 'approval_decided') return `When an approval is ${t.outcome === 'any' ? 'approved or declined' : t.outcome === 'approved' ? 'approved by everyone' : 'declined'}`;
   const what = t.type === 'row_added' ? 'a row is added' : t.type === 'row_changed' ? 'a row is changed' : 'a row is added or changed';
   return t.when.conditions.length ? `When ${what} and ${describeGroup(t.when, columns)}` : `When ${what}`;
 }

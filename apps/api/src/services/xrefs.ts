@@ -13,7 +13,7 @@ import {
 } from '@gridworks/shared';
 import { iso, json, toJson, type Queryable } from '../db/index.js';
 import { badRequest } from '../errors.js';
-import { loadColumns, loadRawRows, type RawRow } from './sheetData.js';
+import { loadColumns, loadRawRows, withSystemCells, type RawRow } from './sheetData.js';
 
 export interface XRef {
   id: string;
@@ -104,7 +104,7 @@ export class Workbook {
           wb.truncated.add(id);
           continue;
         }
-        const exists = (await q.query('SELECT 1 FROM sheets WHERE id = $1', [id])).length > 0;
+        const exists = (await q.query('SELECT 1 FROM sheets s JOIN workspaces w ON w.id = s.workspace_id WHERE s.id = $1 AND s.deleted_at IS NULL AND w.deleted_at IS NULL', [id])).length > 0;
         if (!exists) continue;
         const count = Number((await q.query<{ n: unknown }>('SELECT COUNT(*) AS n FROM sheet_rows WHERE sheet_id = $1', [id]))[0]?.n ?? 0);
         if (wb.rowTotal + count > XSHEET_LIMITS.rows) {
@@ -115,7 +115,7 @@ export class Workbook {
         const cols = await loadColumns(q, id);
         const rows = orderTree(await loadRawRows(q, id));
         const sourceRefs = await loadXRefs(q, id);
-        wb.nodes.set(id, { columns: cols, rows: toEngineRows(rows), refs: new Map(sourceRefs.map((r) => [r.name.toLowerCase(), r])) });
+        wb.nodes.set(id, { columns: cols, rows: toEngineRows(withSystemCells(cols, rows)), refs: new Map(sourceRefs.map((r) => [r.name.toLowerCase(), r])) });
         next.push(...sourceRefs.map((r) => r.sourceSheetId));
       }
       frontier = next;
@@ -185,7 +185,7 @@ export async function assertNoCrossSheetCycle(q: Queryable, sheetId: string, tar
   if (!refs.length) return;
   const columns = await loadColumns(q, sheetId);
   const ordered = orderTree(await loadRawRows(q, sheetId));
-  const wb = await Workbook.load(q, sheetId, columns, ordered, refs);
+  const wb = await Workbook.load(q, sheetId, columns, withSystemCells(columns, ordered), refs);
   for (const t of targets) {
     const rowIds = t.rowId ? [t.rowId] : ordered.map((r) => r.id);
     for (const rowId of rowIds) {

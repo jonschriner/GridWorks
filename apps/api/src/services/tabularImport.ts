@@ -21,6 +21,7 @@ import {
   type ImportCell,
   type ImportColumnType,
   type Role,
+  isSystemType,
 } from '@gridworks/shared';
 import { type Queryable } from '../db/index.js';
 import { badRequest, notFound } from '../errors.js';
@@ -193,6 +194,8 @@ class Warnings {
 }
 
 interface TargetColumn {
+  multi?: boolean;
+  restrict?: boolean;
   index: number;
   name: string;
   type: ImportColumnType;
@@ -214,7 +217,7 @@ function convert(t: TargetColumn, raw: ImportCell | undefined, fileRow: number, 
     warn.add(fileRow, t.name, `formula skipped (${err})`);
     return undefined;
   }
-  const res = coerceImportValue(t.type, raw, { dateOrder: t.dateOrder, percentScale: t.scale, choices: t.choices });
+  const res = coerceImportValue(t.type, raw, { dateOrder: t.dateOrder, percentScale: t.scale, choices: t.choices, multi: t.multi, restrict: t.restrict });
   if (res.ok) return res.value;
   warn.add(fileRow, t.name, `"${display(raw).slice(0, 40)}" ${res.error}; left blank`);
   return undefined;
@@ -364,6 +367,7 @@ export async function importIntoSheet(
     const col = byId.get(m.columnId!);
     if (!col) throw badRequest('Unknown target column.');
     if (col.type === 'formula') throw badRequest(`"${col.name}" is a formula column and cannot be imported into.`);
+    if (isSystemType(col.type)) throw badRequest(`"${col.name}" is a system column and cannot be imported into.`);
     if (usedTargets.has(col.id)) throw badRequest(`"${col.name}" is mapped more than once.`);
     if (!Number.isInteger(m.index) || m.index < 0 || m.index >= view.width) throw badRequest('Unknown source column.');
     usedTargets.add(col.id);
@@ -376,7 +380,7 @@ export async function importIntoSheet(
   const targets = new Map<string, TargetColumn>();
   for (const m of mapped) {
     const col = byId.get(m.columnId!)!;
-    targets.set(col.id, targetFor(view, m.index, col.name, col.type as ImportColumnType, col.type === 'dropdown' ? col.options.choices : undefined));
+    targets.set(col.id, { ...targetFor(view, m.index, col.name, col.type as ImportColumnType, col.type === 'dropdown' ? col.options.choices : undefined), multi: col.options.multi, restrict: col.options.restrict });
   }
   stripCsvIndent(sheet, view, spec.hierarchy && spec.mode === 'append');
 

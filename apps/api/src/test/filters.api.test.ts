@@ -114,12 +114,14 @@ describe('API saved filters', () => {
     assert.ok(rows.every((r) => r.user_email === JON && r.row_id === null));
   });
 
-  it('removes filters when their sheet is deleted', async () => {
+  it('removes filters when their sheet is deleted for good', async () => {
     const created = (await env.as(JON).post(`/api/workspaces/${env.workspaceId}/sheets`, { name: 'Filter scratch' })).json<{ id: string }>();
     const scratch = (await env.as(JON).get(`/api/sheets/${created.id}`)).json<SheetPayload>();
     const f = (await env.as(JON).post(`/api/sheets/${created.id}/filters`, { name: 'Gone', definition: def(scratch.columns[0].id) }));
     assert.equal(f.statusCode, 201);
     assert.equal((await env.as(JON).del(`/api/sheets/${created.id}`)).statusCode, 204);
+    assert.equal((await env.ctx.db.query('SELECT id FROM sheet_filters WHERE sheet_id = $1', [created.id])).length, 1, 'kept while the sheet is in the trash, so a restore brings them back');
+    assert.equal((await env.as(JON).del(`/api/trash/sheet/${created.id}`)).statusCode, 204);
     const left = await env.ctx.db.query('SELECT id FROM sheet_filters WHERE sheet_id = $1', [created.id]);
     assert.equal(left.length, 0);
   });

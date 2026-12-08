@@ -41,10 +41,11 @@ export interface Res {
   json<T = any>(): T;
 }
 
-export async function setup(options?: BuildOptions): Promise<TestEnv> {
+export async function setup(options?: BuildOptions, extraEnv: Record<string, string> = {}): Promise<TestEnv> {
   const dir = fileURLToPath(new URL(`../../.test-data/${randomUUID()}/`, import.meta.url));
   await mkdir(dir, { recursive: true });
   const cfg = loadConfig({
+    ...extraEnv,
     AUTH_MODE: 'dev',
     INTERNAL_DOMAINS: 'hdrinc.com',
     SEED_ON_EMPTY: 'true',
@@ -75,6 +76,7 @@ export async function setup(options?: BuildOptions): Promise<TestEnv> {
     scheduleId: demo.sheets.find((s) => s.name === 'DEC Project Schedule')!.id,
     trackerId: demo.sheets.find((s) => s.name === 'RFI & Issue Tracker')!.id,
     close: async () => {
+      ctx.webhooks.close();
       await app.close();
       await ctx.db.close();
       await rm(dir, { recursive: true, force: true });

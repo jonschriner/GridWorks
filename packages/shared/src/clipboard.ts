@@ -1,4 +1,5 @@
-import type { CellRaw, CellValue, Column } from './types.js';
+import { splitMulti, joinMulti } from './multi.js';
+import { isCalculatedType, type CellRaw, type CellValue, type Column } from './types.js';
 
 /**
  * Clipboard text is tab-separated values with RFC-4180 style quoting, the format Excel and Smartsheet
@@ -71,6 +72,7 @@ export type ParsedCell = { ok: true; value: CellRaw } | { ok: false };
 const FAIL: ParsedCell = { ok: false };
 const ok = (value: CellRaw): ParsedCell => ({ ok: true, value });
 const EMAIL = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+const EMAIL_ANYWHERE = /[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+/g;
 
 function isoDate(y: number, m: number, d: number): string | null {
   const dt = new Date(Date.UTC(y, m - 1, d));
@@ -112,7 +114,7 @@ function parseNumberText(text: string): { n: number; percent: boolean } | null {
  * (or the column cannot be pasted into) and the cell should be skipped.
  */
 export function parseCellText(col: Pick<Column, 'type' | 'options'>, text: string): ParsedCell {
-  if (col.type === 'formula') return FAIL;
+  if (isCalculatedType(col.type)) return FAIL;
   const t = text.trim();
   if (t === '') return ok(col.type === 'checkbox' ? false : null);
   if (t.startsWith('=') && t.length > 1 && col.type !== 'checkbox') return ok(t);
@@ -139,11 +141,23 @@ export function parseCellText(col: Pick<Column, 'type' | 'options'>, text: strin
     }
     case 'dropdown': {
       const choices = col.options.choices ?? [];
-      if (choices.length === 0) return ok(t);
+      const free = choices.length === 0 || col.options.restrict === false;
+      if (col.options.multi) {
+        const items = splitMulti(t);
+        if (!items.length) return ok(null);
+        if (free) return ok(joinMulti(items));
+        const matched = items.map((i) => choices.find((c) => c.toLowerCase() === i.toLowerCase()));
+        return matched.every((m): m is string => m !== undefined) ? ok(joinMulti(matched)) : FAIL;
+      }
+      if (free) return ok(t);
       const match = choices.find((c) => c.toLowerCase() === t.toLowerCase());
       return match ? ok(match) : FAIL;
     }
     case 'contact': {
+      if (col.options.multi) {
+        const emails = [...new Set((t.match(EMAIL_ANYWHERE) ?? []).map((e) => e.toLowerCase()))];
+        return emails.length ? ok(joinMulti(emails)) : FAIL;
+      }
       const email = (/<([^>]+)>/.exec(t)?.[1] ?? t).trim().toLowerCase();
       return EMAIL.test(email) ? ok(email) : FAIL;
     }

@@ -134,7 +134,10 @@ export function formRoutes(app: FastifyInstance, ctx: AppContext, options: FormR
     return { slug, ip };
   }
   async function resolve(q: Queryable, slug: string, lock = false) {
-    const [f] = await q.query<DbForm>('SELECT * FROM forms WHERE slug=$1 AND active' + (lock ? ' FOR UPDATE' : ''), [slug]);
+    const [f] = await q.query<DbForm>(
+      'SELECT f.* FROM forms f JOIN sheets s ON s.id = f.sheet_id JOIN workspaces w ON w.id = s.workspace_id WHERE f.slug=$1 AND f.active AND s.deleted_at IS NULL AND w.deleted_at IS NULL' + (lock ? ' FOR UPDATE OF f' : ''),
+      [slug],
+    );
     if (!f) throw unavailable();
     return f;
   }

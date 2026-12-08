@@ -47,12 +47,12 @@ export async function buildAccessReport(q: Queryable, f: AccessFilter, opts: { p
   const [sheets, reports, dashboards, wsShares, sheetShares, assetShares, owners, forms] = await Promise.all([
     q.query<Record<string, unknown>>(
       `SELECT s.id, s.name, s.workspace_id, w.name AS ws_name, s.created_at, s.updated_at, (SELECT COUNT(*) FROM sheet_rows r WHERE r.sheet_id = s.id) AS rows
-         FROM sheets s JOIN workspaces w ON w.id = s.workspace_id`,
+         FROM sheets s JOIN workspaces w ON w.id = s.workspace_id WHERE s.deleted_at IS NULL AND w.deleted_at IS NULL`,
     ),
-    q.query<Record<string, unknown>>(`SELECT a.id, a.name, a.workspace_id, w.name AS ws_name, a.created_at, a.updated_at, a.owner_email FROM reports a JOIN workspaces w ON w.id = a.workspace_id`),
-    q.query<Record<string, unknown>>(`SELECT a.id, a.name, a.workspace_id, w.name AS ws_name, a.created_at, a.updated_at, a.owner_email FROM dashboards a JOIN workspaces w ON w.id = a.workspace_id`),
-    q.query<ShareRow>(`SELECT s.workspace_id, NULL::text AS sheet_id, NULL::text AS asset_type, NULL::text AS asset_id, s.email, s.role, s.user_type, s.expires_at AS role_expires, u.display_name FROM shares s LEFT JOIN users u ON u.email = s.email WHERE s.workspace_id IS NOT NULL AND ${active}`, [now]),
-    q.query<ShareRow>(`SELECT NULL::text AS workspace_id, s.sheet_id, NULL::text AS asset_type, NULL::text AS asset_id, s.email, s.role, s.user_type, s.expires_at AS role_expires, u.display_name FROM shares s LEFT JOIN users u ON u.email = s.email WHERE s.sheet_id IS NOT NULL AND ${active}`, [now]),
+    q.query<Record<string, unknown>>(`SELECT a.id, a.name, a.workspace_id, w.name AS ws_name, a.created_at, a.updated_at, a.owner_email FROM reports a JOIN workspaces w ON w.id = a.workspace_id WHERE a.deleted_at IS NULL AND w.deleted_at IS NULL`),
+    q.query<Record<string, unknown>>(`SELECT a.id, a.name, a.workspace_id, w.name AS ws_name, a.created_at, a.updated_at, a.owner_email FROM dashboards a JOIN workspaces w ON w.id = a.workspace_id WHERE a.deleted_at IS NULL AND w.deleted_at IS NULL`),
+    q.query<ShareRow>(`SELECT s.workspace_id, NULL::text AS sheet_id, NULL::text AS asset_type, NULL::text AS asset_id, s.email, s.role, s.user_type, s.expires_at AS role_expires, u.display_name FROM access_shares s LEFT JOIN users u ON u.email = s.email WHERE s.workspace_id IS NOT NULL AND ${active}`, [now]),
+    q.query<ShareRow>(`SELECT NULL::text AS workspace_id, s.sheet_id, NULL::text AS asset_type, NULL::text AS asset_id, s.email, s.role, s.user_type, s.expires_at AS role_expires, u.display_name FROM access_shares s LEFT JOIN users u ON u.email = s.email WHERE s.sheet_id IS NOT NULL AND ${active}`, [now]),
     q.query<ShareRow>(`SELECT NULL::text AS workspace_id, NULL::text AS sheet_id, s.asset_type, s.asset_id, s.email, s.role, s.user_type, s.expires_at AS role_expires, u.display_name FROM asset_shares s LEFT JOIN users u ON u.email = s.email WHERE ${active}`, [now]),
     q.query<{ sheet_id: string; email: string }>(`SELECT sheet_id, email FROM shares WHERE sheet_id IS NOT NULL AND role = 'owner' AND revoked_at IS NULL`),
     q.query<{ sheet_id: string; n: unknown }>(`SELECT sheet_id, COUNT(*) AS n FROM forms WHERE active AND settings->>'access' = 'public' GROUP BY sheet_id`),

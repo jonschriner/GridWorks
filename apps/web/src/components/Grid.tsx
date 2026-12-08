@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { flexRender, getCoreRowModel, useReactTable, type ColumnDef, type ColumnSizingState } from '@tanstack/react-table';
-import { fillTarget, fullRange, idRange, inRange, rangeOf, stepPos, type CellPos, type CellRaw, type CellRange, type Column, type FillDir, type Row, type SortKey } from '@gridworks/shared';
+import { fillTarget, fullRange, idRange, inRange, rangeOf, stepPos, type CellPos, type CellRaw, type CellRange, type Column, type FillDir, type Row, type SortKey, isCalculatedType, isSystemType } from '@gridworks/shared';
 import { CellEditor, type CommitMove } from './CellEditor';
 import { CellView } from './CellView';
 
@@ -21,6 +21,12 @@ interface Props {
   selected: Selection | null;
   onSelect: (s: Selection | null) => void;
   canEdit: boolean;
+  /** Sheet admins can change cells in locked columns. */
+  canEditLocked?: boolean;
+  /** Hyperlinks by row id then column id. */
+  links?: Record<string, Record<string, string>>;
+  /** Ctrl+K: add, change or remove the link on the active cell. */
+  onLink?: () => void;
   canEditColumns: boolean;
   contacts: { email: string; displayName: string | null }[];
   onCommit: (rowId: string, colId: string, value: unknown) => void;
@@ -340,7 +346,7 @@ export function Grid(props: Props) {
     focusGrid();
   };
 
-  const editable = (col: Column) => canEdit && col.type !== 'formula';
+  const editable = (col: Column) => canEdit && !isCalculatedType(col.type) && (!col.options.locked || !!props.canEditLocked);
   const rawOf = (rowId: string, colId: string): CellRaw | undefined => rows[rowIndex.get(rowId) ?? -1]?.cells[colId];
 
   const startEdit = (sel: Selection, initialText?: string) => {
@@ -362,6 +368,10 @@ export function Grid(props: Props) {
       if (k === 'a') {
         e.preventDefault();
         return selectAll();
+      }
+      if (k === 'k' && props.onLink) {
+        e.preventDefault();
+        return props.onLink();
       }
       if (k === 'z') {
         e.preventDefault();
@@ -497,6 +507,13 @@ export function Grid(props: Props) {
                   title="Click to select the column · shift+click to extend"
                 >
                   {col.type === 'formula' && <span className="fx">ƒx</span>}
+                  {isSystemType(col.type) && <span className="col-badge" title="System column: filled in automatically">⚙</span>}
+                  {col.options.locked && (
+                    <svg className="col-badge" width="11" height="11" viewBox="0 0 16 16" role="img" aria-label="Locked column">
+                      <title>Locked: only sheet admins can change this column</title>
+                      <path fill="currentColor" d="M4 7V5a4 4 0 0 1 8 0v2h1v7H3V7h1zm2 0h4V5a2 2 0 0 0-4 0v2z" />
+                    </svg>
+                  )}
                   {flexRender(h.column.columnDef.header, h.getContext())}
                 </button>
                 <button
@@ -651,6 +668,8 @@ export function Grid(props: Props) {
                           column={col}
                           value={row.values[col.id] ?? null}
                           contactName={typeof row.values[col.id] === 'string' ? contactNames.get(row.values[col.id] as string) : null}
+                          nameOf={(email) => contactNames.get(email)}
+                          href={props.links?.[row.id]?.[col.id]}
                           readOnly={!editable(col)}
                           onToggleCheckbox={() => props.onCommit(row.id, col.id, !(raw === true))}
                         />

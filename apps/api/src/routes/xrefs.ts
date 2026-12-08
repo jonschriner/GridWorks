@@ -152,9 +152,9 @@ export function xrefRoutes(app: FastifyInstance, ctx: AppContext) {
     const rows = await db.query<{ id: string; name: string; workspace_id: string; workspace_name: string }>(
       `SELECT s.id, s.name, s.workspace_id, w.name AS workspace_name
          FROM sheets s JOIN workspaces w ON w.id = s.workspace_id
-        WHERE EXISTS (SELECT 1 FROM shares sh WHERE sh.email = $1 AND sh.revoked_at IS NULL AND (sh.expires_at IS NULL OR sh.expires_at > $2)
+        WHERE EXISTS (SELECT 1 FROM access_shares sh WHERE sh.email = $1 AND sh.revoked_at IS NULL AND (sh.expires_at IS NULL OR sh.expires_at > $2)
                         AND (sh.workspace_id = s.workspace_id OR sh.sheet_id = s.id))
-          AND lower(s.name) LIKE $3
+          AND s.deleted_at IS NULL AND w.deleted_at IS NULL AND lower(s.name) LIKE $3
         ORDER BY lower(s.name) LIMIT 50`,
       [user.email, new Date().toISOString(), `%${q}%`],
     );

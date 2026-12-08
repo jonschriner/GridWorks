@@ -18,6 +18,10 @@ import {
   validateColumnViewSettings,
   applyPlacements as applyPlan,
   atLeast,
+  MULTI_CHOICE_FORBIDDEN,
+  cleanAutoNumber,
+  isCalculatedType,
+  symbolSet,
   type CellRaw,
   type Column,
   type ColumnOptions,
@@ -29,12 +33,14 @@ import {
   type TreeRow,
 } from '@gridworks/shared';
 import type { AuthUser } from '../auth/index.js';
+import { EMAIL_RE } from '../auth/index.js';
 import type { AppContext } from '../context.js';
 import { json, toJson, type Queryable } from '../db/index.js';
 import { badRequest, conflict, notFound } from '../errors.js';
 import { requireSheet } from '../services/access.js';
 import { listAudit, writeAudit } from '../services/audit.js';
-import { bulkUpdateCells, lockedError, updateCells, type BulkRowUpdate } from '../services/cells.js';
+import { moveToTrash } from '../services/trash.js';
+import { bulkUpdateCells, lockedColumnError, lockedError, updateCells, type BulkRowUpdate } from '../services/cells.js';
 import { pruneRulesForColumn } from '../services/formatting.js';
 import { loadColumns, loadRawRows, loadRows, loadRowsDelta, loadSheetPayload, loadSummaryFields, normalizeCell } from '../services/sheetData.js';
 import { insertRows, updatePlacements, type NewRow } from '../services/rowBatch.js';
@@ -67,7 +73,11 @@ async function deleteRowsTx(q: Queryable, sheetId: string, rowIds: string[], use
   if (rows.some((r) => r.locked) && !canEditLocked) throw lockedError();
   const ids = rows.map((r) => r.id);
   const att = ids.length
-    ? await q.query<{ storage_key: string }>('SELECT storage_key FROM attachments WHERE sheet_id = $1 AND row_id = ANY($2::text[])', [sheetId, ids])
+    ? await q.query<{ storage_key: string }>(
+        `SELECT storage_key FROM attachments WHERE sheet_id = $1 AND row_id = ANY($2::text[])
+         UNION ALL SELECT storage_key FROM proof_versions WHERE sheet_id = $1 AND row_id = ANY($2::text[])`,
+        [sheetId, ids],
+      )
     : [];
   const files = att.map((f) => f.storage_key);
   if (ids.length) await q.query('DELETE FROM sheet_rows WHERE sheet_id = $1 AND id = ANY($2::text[])', [sheetId, ids]);
@@ -83,8 +93,31 @@ function validateOptions(type: ColumnType, options: unknown): ColumnOptions {
   if (type === 'dropdown') {
     const choices = Array.isArray(o.choices) ? o.choices.map((c) => String(c).trim()).filter(Boolean) : [];
     if (new Set(choices.map((c) => c.toLowerCase())).size !== choices.length) throw badRequest('Dropdown options must be unique.');
+    if (o.multi === true) {
+      if (choices.some((c) => MULTI_CHOICE_FORBIDDEN.test(c))) throw badRequest('Options of a multi-select dropdown cannot contain commas, semicolons or line breaks.');
+      out.multi = true;
+    }
     out.choices = choices;
+    if (o.restrict === false) out.restrict = false;
   }
+  if (type === 'contact') {
+    if (o.multi === true) out.multi = true;
+    if (o.restrict === false) out.restrict = false;
+    if (Array.isArray(o.contactChoices) && o.contactChoices.length) {
+      const emails = [...new Set(o.contactChoices.map((e) => String(e).trim().toLowerCase()))];
+      if (emails.length > 1000) throw badRequest('A contact list can have at most 1000 people.');
+      const bad = emails.find((e) => !EMAIL_RE.test(e));
+      if (bad) throw badRequest(`"${bad}" is not an email address.`);
+      out.contactChoices = emails;
+    }
+  }
+  if (type === 'autoNumber') out.autoNumber = cleanAutoNumber(o.autoNumber);
+  if (o.symbol !== undefined && o.symbol !== '') {
+    const set = symbolSet(o.symbol);
+    if (!set || set.type !== type) throw badRequest(`The "${o.symbol}" symbols cannot be used on a ${type} column.`);
+    out.symbol = set.id;
+  }
+  if (o.locked === true && !isCalculatedType(type)) out.locked = true;
   if (type === 'formula' && o.format) {
     if (!['text', 'number', 'percent', 'date', 'currency'].includes(o.format)) throw badRequest('Invalid formula display format.');
     out.format = o.format;
@@ -158,10 +191,7 @@ export function sheetRoutes(app: FastifyInstance, ctx: AppContext) {
     const user = currentUser(req);
     const { sheetId } = params<SheetParams>(req);
     await requireSheet(db, user, sheetId, 'deleteSheet');
-    const files = await db.query<{ storage_key: string }>('SELECT storage_key FROM attachments WHERE sheet_id = $1', [sheetId]);
-    await db.query('DELETE FROM sheets WHERE id = $1', [sheetId]);
-    await writeAudit(db, [{ sheetId, action: 'sheet.delete', userEmail: user.email }]);
-    for (const f of files) await ctx.storage.delete(f.storage_key).catch(() => undefined);
+    await moveToTrash(db, 'sheet', sheetId, user.email);
     return reply.code(204).send();
   });
 
@@ -236,8 +266,8 @@ export function sheetRoutes(app: FastifyInstance, ctx: AppContext) {
         if (!next.formula) throw badRequest('formula is required for formula columns');
       } else next.formula = null;
       if (b.isPrimary === true) next.isPrimary = true;
-      if (next.isPrimary && (next.type === 'formula' || next.type === 'checkbox')) {
-        throw badRequest('The primary column must be a text-like column (not formula or checkbox).');
+      if (next.isPrimary && (isCalculatedType(next.type) || next.type === 'checkbox')) {
+        throw badRequest('The primary column must be a text-like column (not formula, system or checkbox).');
       }
       const names = cols.map((c) => (c.id === columnId ? next.name : c.name));
       if (next.formula) {
@@ -362,7 +392,10 @@ export function sheetRoutes(app: FastifyInstance, ctx: AppContext) {
         const col = cols.find((c) => c.id === colId);
         if (!col) throw badRequest(`Unknown column ${colId}`);
         const n = normalizeCell(col, v, names);
-        if (n !== null) cells[colId] = n;
+        if (n !== null) {
+          if (col.options.locked && !atLeast(role, 'admin')) throw lockedColumnError(col.name);
+          cells[colId] = n;
+        }
       }
       const tree = await treeRows(q, sheetId);
       if (b.anchorRowId && !tree.some((r) => r.id === b.anchorRowId)) throw notFound('Anchor row not found');
@@ -491,7 +524,10 @@ export function sheetRoutes(app: FastifyInstance, ctx: AppContext) {
           const col = colById.get(colId);
           if (!col) throw badRequest(`Unknown column ${colId}`);
           const norm = normalizeCell(col, v, names);
-          if (norm !== null) cells[colId] = norm;
+          if (norm !== null) {
+            if (col.options.locked && !canEditLocked) throw lockedColumnError(col.name);
+            cells[colId] = norm;
+          }
         }
         const anchorId = n.anchorIndex !== undefined ? planned[n.anchorIndex].id : n.anchorRowId ?? null;
         if (anchorId && !known.has(anchorId)) throw notFound('Anchor row not found');
@@ -659,7 +695,7 @@ export function sheetRoutes(app: FastifyInstance, ctx: AppContext) {
     const b = body<{ name: string; type: ColumnType; options: ColumnOptions; value: unknown }>(req);
     const name = requireString(b.name, 'name', 100);
     const type = (b.type ?? 'text') as ColumnType;
-    if (!COLUMN_TYPES.includes(type) || type === 'formula') throw badRequest('Invalid summary field type');
+    if (!COLUMN_TYPES.includes(type) || isCalculatedType(type)) throw badRequest('Invalid summary field type');
     const options = validateOptions(type, b.options);
     const value = summaryValue({ name, type, options }, b.value);
     const existing = await loadSummaryFields(db, sheetId);
@@ -687,7 +723,7 @@ export function sheetRoutes(app: FastifyInstance, ctx: AppContext) {
     if (!field) throw notFound('Summary field not found');
     const name = b.name !== undefined ? requireString(b.name, 'name', 100) : field.name;
     const type = (b.type ?? field.type) as ColumnType;
-    if (!COLUMN_TYPES.includes(type) || type === 'formula') throw badRequest('Invalid summary field type');
+    if (!COLUMN_TYPES.includes(type) || isCalculatedType(type)) throw badRequest('Invalid summary field type');
     const options = b.options !== undefined || b.type !== undefined ? validateOptions(type, b.options ?? field.options) : field.options;
     const value = b.value !== undefined ? summaryValue({ name, type, options }, b.value) : field.value;
     await db.query('UPDATE summary_fields SET name = $2, type = $3, options = $4::jsonb, value = $5::jsonb WHERE id = $1', [fieldId, name, type, toJson(options), toJson(value)]);
@@ -716,7 +752,7 @@ export function sheetRoutes(app: FastifyInstance, ctx: AppContext) {
     const { sheet } = await requireSheet(db, user, sheetId, 'view');
     const emails = new Set<string>();
     const shares = await db.query<{ email: string }>(
-      `SELECT email FROM shares WHERE revoked_at IS NULL AND (sheet_id = $1 OR workspace_id = $2)`,
+      `SELECT email FROM access_shares WHERE revoked_at IS NULL AND (sheet_id = $1 OR workspace_id = $2)`,
       [sheetId, sheet.workspaceId],
     );
     shares.forEach((s) => emails.add(s.email));

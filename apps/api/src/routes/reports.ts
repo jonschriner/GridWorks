@@ -9,8 +9,10 @@ import {
   type ReportDefinition,
   type ReportResult,
   type ReportRow,
+  isCalculatedType,
 } from '@gridworks/shared';
 import type { AppContext } from '../context.js';
+import { LIVE_SHEET, moveToTrash } from '../services/trash.js';
 import { toJson } from '../db/index.js';
 import { badRequest, forbidden, notFound } from '../errors.js';
 import { requireWorkspace } from '../services/access.js';
@@ -80,7 +82,7 @@ export function reportRoutes(app: FastifyInstance, ctx: AppContext) {
   // Sheets (and their columns) the caller can read, for the report builder's source picker.
   app.get('/api/reports/source-catalog', async (req) => {
     const user = currentUser(req);
-    const ids = await db.query<{ id: string }>('SELECT id FROM sheets');
+    const ids = await db.query<{ id: string }>(`SELECT s.id FROM sheets s JOIN workspaces w ON w.id = s.workspace_id WHERE ${LIVE_SHEET}`);
     const sheets = await visibleSheets(db, user, ids.map((s) => ({ type: 'sheet' as const, id: s.id })));
     const out = [];
     for (const s of sheets) {
@@ -119,10 +121,7 @@ export function reportRoutes(app: FastifyInstance, ctx: AppContext) {
   app.delete('/api/reports/:id', async (req, reply) => {
     const { id } = params<{ id: string }>(req);
     await requireAsset(db, currentUser(req), 'report', id, 'delete');
-    await db.tx(async (q) => {
-      await q.query('DELETE FROM reports WHERE id = $1', [id]);
-      await q.query(`DELETE FROM asset_shares WHERE asset_type = 'report' AND asset_id = $1`, [id]);
-    });
+    await moveToTrash(db, 'report', id, currentUser(req).email);
     return reply.code(204).send();
   });
 
@@ -171,7 +170,7 @@ export function reportRoutes(app: FastifyInstance, ctx: AppContext) {
       const sc = mapping[rcId];
       if (rc.source !== 'column') throw badRequest(`Column "${rc.name}" is computed and cannot be edited.`);
       if (!sc) throw badRequest(`Column "${rc.name}" does not exist in the sheet "${sheet.name}".`);
-      if (sc.type === 'formula') throw badRequest(`Column "${rc.name}" is a formula in "${sheet.name}" and cannot be edited.`);
+      if (isCalculatedType(sc.type)) throw badRequest(`Column "${rc.name}" is a formula or system column in "${sheet.name}" and cannot be edited.`);
       sheetUpdates[sc.id] = value;
     }
     const changes = await updateCells(db, { sheetId: sheet.id, rowId, updates: sheetUpdates, userEmail: user.email, via: 'app', canEditLocked: atLeast(sheet.role, 'admin') });

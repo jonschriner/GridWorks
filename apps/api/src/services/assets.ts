@@ -32,7 +32,7 @@ function mapAsset<D>(r: Record<string, unknown>): AssetRecord<D> {
   };
 }
 
-const SELECT = (type: AssetType) => `SELECT a.*, w.name AS workspace_name FROM ${ASSET_TABLE[type]} a JOIN workspaces w ON w.id = a.workspace_id`;
+const SELECT = (type: AssetType) => `SELECT a.*, w.name AS workspace_name FROM ${ASSET_TABLE[type]} a JOIN workspaces w ON w.id = a.workspace_id AND a.deleted_at IS NULL AND w.deleted_at IS NULL`;
 
 export async function getAsset<D = unknown>(q: Queryable, type: AssetType, id: string): Promise<AssetRecord<D> | null> {
   const rows = await q.query<Record<string, unknown>>(`${SELECT(type)} WHERE a.id = $1`, [id]);
@@ -49,7 +49,7 @@ interface ShareRow {
 async function userShares(q: Queryable, user: AuthUser, type: AssetType) {
   const now = new Date().toISOString();
   const ws = await q.query<ShareRow>(
-    `SELECT workspace_id, role, user_type FROM shares WHERE email = $1 AND revoked_at IS NULL AND workspace_id IS NOT NULL AND (expires_at IS NULL OR expires_at > $2)`,
+    `SELECT workspace_id, role, user_type FROM access_shares WHERE email = $1 AND revoked_at IS NULL AND workspace_id IS NOT NULL AND (expires_at IS NULL OR expires_at > $2)`,
     [user.email, now],
   );
   const direct = await q.query<{ asset_id: string; role: Role; user_type: UserType }>(
@@ -120,7 +120,7 @@ export async function listAssets(q: Queryable, user: AuthUser, type: AssetType):
   const own = new Map<string, Role | null>();
   for (const d of direct) own.set(d.asset_id, maxRole(own.get(d.asset_id), d.role));
   const rows = await q.query<Record<string, unknown>>(
-    `SELECT a.id, a.name, a.workspace_id, a.owner_email, a.updated_at, w.name AS workspace_name FROM ${ASSET_TABLE[type]} a JOIN workspaces w ON w.id = a.workspace_id ORDER BY lower(a.name), a.id`,
+    `SELECT a.id, a.name, a.workspace_id, a.owner_email, a.updated_at, w.name AS workspace_name FROM ${ASSET_TABLE[type]} a JOIN workspaces w ON w.id = a.workspace_id AND a.deleted_at IS NULL AND w.deleted_at IS NULL ORDER BY lower(a.name), a.id`,
   );
   const out: AssetSummary[] = [];
   for (const r of rows) {

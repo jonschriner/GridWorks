@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
-import { capRole, maxRole, type Role, type UserType, type Workspace } from '@gridworks/shared';
+import { capRole, maxRole, type FolderNode, type Role, type UserType, type Workspace } from '@gridworks/shared';
 import type { AppContext } from '../context.js';
 import { iso, toJson, type Queryable } from '../db/index.js';
 import { forbidden } from '../errors.js';
 import { requireWorkspace } from '../services/access.js';
+import { moveToTrash } from '../services/trash.js';
+import { assertFolderIn, loadFolders } from './folders.js';
 import { body, currentUser, nowIso, params, requireString } from './util.js';
 
 export interface ColumnSeed {
@@ -26,13 +28,13 @@ export const DEFAULT_COLUMNS: readonly ColumnSeed[] = [
 
 export async function createSheetRecord(
   q: Queryable,
-  opts: { workspaceId: string; name: string; ownerEmail: string; columns?: readonly ColumnSeed[]; blankRows?: number },
+  opts: { workspaceId: string; name: string; ownerEmail: string; columns?: readonly ColumnSeed[]; blankRows?: number; folderId?: string | null },
 ): Promise<{ sheetId: string; columnIds: string[] }> {
   const sheetId = randomUUID();
   const now = nowIso();
   await q.query(
-    'INSERT INTO sheets (id, workspace_id, name, settings, created_by, created_at, updated_at) VALUES ($1, $2, $3, $4::jsonb, $5, $6, $6)',
-    [sheetId, opts.workspaceId, opts.name, toJson({}), opts.ownerEmail, now],
+    'INSERT INTO sheets (id, workspace_id, folder_id, name, settings, created_by, created_at, updated_at) VALUES ($1, $2, $7, $3, $4::jsonb, $5, $6, $6)',
+    [sheetId, opts.workspaceId, opts.name, toJson({}), opts.ownerEmail, now, opts.folderId ?? null],
   );
   const columnIds: string[] = [];
   const cols = opts.columns ?? DEFAULT_COLUMNS;
@@ -58,13 +60,21 @@ export async function createSheetRecord(
   return { sheetId, columnIds };
 }
 
+/** The folders in `keep` and every folder above them. */
+function keepAncestors(all: FolderNode[], keep: Set<string>): FolderNode[] {
+  const byId = new Map(all.map((f) => [f.id, f]));
+  const out = new Set<string>();
+  for (const id of keep) for (let cur = byId.get(id); cur && !out.has(cur.id); cur = cur.parentId ? byId.get(cur.parentId) : undefined) out.add(cur.id);
+  return all.filter((f) => out.has(f.id));
+}
+
 export function workspaceRoutes(app: FastifyInstance, ctx: AppContext) {
   const { db } = ctx;
 
   app.get('/api/workspaces', async (req): Promise<Workspace[]> => {
     const user = currentUser(req);
     const shares = await db.query<{ workspace_id: string | null; sheet_id: string | null; role: Role; user_type: UserType }>(
-      `SELECT workspace_id, sheet_id, role, user_type FROM shares
+      `SELECT workspace_id, sheet_id, role, user_type FROM access_shares
         WHERE email = $1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > $2)`,
       [user.email, nowIso()],
     );
@@ -75,10 +85,11 @@ export function workspaceRoutes(app: FastifyInstance, ctx: AppContext) {
       if (s.workspace_id) wsRole.set(s.workspace_id, maxRole(wsRole.get(s.workspace_id), s.role));
       if (s.sheet_id) sheetRole.set(s.sheet_id, maxRole(sheetRole.get(s.sheet_id), s.role));
     }
-    const workspaces = await db.query<{ id: string; name: string }>('SELECT id, name FROM workspaces ORDER BY name');
-    const sheets = await db.query<{ id: string; workspace_id: string; name: string; updated_at: unknown }>(
-      'SELECT id, workspace_id, name, updated_at FROM sheets ORDER BY name',
+    const workspaces = await db.query<{ id: string; name: string; is_template: boolean }>('SELECT id, name, is_template FROM workspaces WHERE deleted_at IS NULL ORDER BY name');
+    const sheets = await db.query<{ id: string; workspace_id: string; name: string; updated_at: unknown; is_template: boolean; folder_id: string | null }>(
+      'SELECT id, workspace_id, name, updated_at, is_template, folder_id FROM sheets WHERE deleted_at IS NULL ORDER BY name',
     );
+    const allFolders = await db.query<{ id: string; workspace_id: string; parent_id: string | null; name: string }>('SELECT id, workspace_id, parent_id, name FROM folders ORDER BY lower(name)');
     const out: Workspace[] = [];
     for (const w of workspaces) {
       const wr = wsRole.get(w.id) ?? null;
@@ -86,8 +97,11 @@ export function workspaceRoutes(app: FastifyInstance, ctx: AppContext) {
         .filter((s) => s.workspace_id === w.id)
         .map((s) => ({ s, role: capRole(maxRole(wr, sheetRole.get(s.id)), userType) }))
         .filter((x) => x.role)
-        .map(({ s, role }) => ({ id: s.id, name: s.name, role: role as Role, updatedAt: iso(s.updated_at) }));
-      if (wr || visibleSheets.length) out.push({ id: w.id, name: w.name, role: capRole(wr, userType), sheets: visibleSheets });
+        .map(({ s, role }) => ({ id: s.id, name: s.name, role: role as Role, updatedAt: iso(s.updated_at), isTemplate: s.is_template === true, folderId: s.folder_id }));
+      // Someone with a share on single sheets sees only the folders those sheets sit in, not the rest of the structure.
+      const mine = allFolders.filter((f) => f.workspace_id === w.id).map((f) => ({ id: f.id, parentId: f.parent_id, name: f.name }));
+      const folders = wr ? mine : keepAncestors(mine, new Set(visibleSheets.map((s) => s.folderId).filter((x): x is string => !!x)));
+      if (wr || visibleSheets.length) out.push({ id: w.id, name: w.name, role: capRole(wr, userType), isTemplate: w.is_template === true, folders, sheets: visibleSheets });
     }
     return out;
   });
@@ -121,7 +135,7 @@ export function workspaceRoutes(app: FastifyInstance, ctx: AppContext) {
     const user = currentUser(req);
     const { workspaceId } = params<{ workspaceId: string }>(req);
     await requireWorkspace(db, user, workspaceId, 'deleteSheet');
-    await db.query('DELETE FROM workspaces WHERE id = $1', [workspaceId]);
+    await moveToTrash(db, 'workspace', workspaceId, user.email);
     return reply.code(204).send();
   });
 
@@ -129,8 +143,9 @@ export function workspaceRoutes(app: FastifyInstance, ctx: AppContext) {
     const user = currentUser(req);
     const { workspaceId } = params<{ workspaceId: string }>(req);
     await requireWorkspace(db, user, workspaceId, 'createSheet');
-    const name = requireString(body<{ name: string }>(req).name, 'name', 200);
-    const { sheetId } = await db.tx((q) => createSheetRecord(q, { workspaceId, name, ownerEmail: user.email, blankRows: 5 }));
+    const b = body<{ name: string; folderId: string | null }>(req);
+    const name = requireString(b.name, 'name', 200);
+    const { sheetId } = await db.tx(async (q) => createSheetRecord(q, { workspaceId, name, ownerEmail: user.email, blankRows: 5, folderId: await assertFolderIn(q, workspaceId, b.folderId) }));
     return reply.code(201).send({ id: sheetId, name });
   });
 

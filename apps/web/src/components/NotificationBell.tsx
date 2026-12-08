@@ -12,7 +12,7 @@ function relTime(iso: string): string {
   return `${Math.floor(s / 86400)}d ago`;
 }
 
-const ICON: Record<string, string> = { mention: '@', assignment: '👤', update_request: '✅', automation: '⚡', share: '🔗' };
+const ICON: Record<string, string> = { mention: '@', assignment: '👤', update_request: '✅', automation: '⚡', share: '🔗', approval: '☑' };
 
 /** In-app notification bell: unread badge, list, mark read, preferences. Updates live over SSE. */
 export function NotificationBell({ user }: { user: string }) {

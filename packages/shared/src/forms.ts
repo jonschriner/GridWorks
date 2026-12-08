@@ -1,4 +1,4 @@
-import type { Column } from './types.js';
+import { isCalculatedType, type Column } from './types.js';
 
 export const FORM_INPUT_KINDS = ['text', 'textarea', 'number', 'percent', 'date', 'checkbox', 'select', 'multi-select', 'contact', 'multi-contact'] as const;
 export const FORM_OPERATORS = ['is', 'is-not', 'is-blank', 'is-not-blank', 'is-any-of', 'has-any-of', 'has-all-of', 'contains'] as const;
@@ -37,7 +37,7 @@ export const DEFAULT_FORM_SETTINGS: FormSettings = { access: 'public', confirmat
 export const FORM_EMAIL = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
 
 export function formKindForColumn(c: Pick<Column, 'type' | 'options'>): FormInputKind | null {
-  if (c.type === 'formula') return null;
+  if (isCalculatedType(c.type)) return null;
   if (c.type === 'dropdown') return 'select';
   return c.type;
 }

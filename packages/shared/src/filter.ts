@@ -109,6 +109,16 @@ export function columnKind(column: Pick<Column, 'type' | 'options'>): FilterKind
     case 'checkbox':
     case 'contact':
       return column.type;
+    case 'createdBy':
+    case 'modifiedBy':
+      return 'contact';
+    case 'createdAt':
+    case 'modifiedAt':
+      return 'date';
+    case 'autoNumber': {
+      const f = column.options.autoNumber;
+      return f?.prefix || f?.suffix || f?.digits ? 'text' : 'number';
+    }
     case 'formula': {
       const f = column.options.format;
       if (f === 'number' || f === 'percent' || f === 'currency') return 'number';

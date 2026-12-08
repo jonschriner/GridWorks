@@ -2,6 +2,13 @@ import { isErrorValue, parseDateText, type CellValue, type Column, type ColumnTy
 
 export const isError = (v: unknown) => isErrorValue(v);
 
+/** A moment in the viewer's own time zone, for Created/Modified columns. */
+export function formatDateTime(v: unknown): string {
+  if (typeof v !== 'string') return v == null ? '' : String(v);
+  const t = Date.parse(v);
+  return Number.isNaN(t) ? v : new Date(t).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' });
+}
+
 export function formatDate(v: unknown): string {
   if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}/.test(v)) return v == null ? '' : String(v);
   const [y, m, d] = v.slice(0, 10).split('-');
@@ -30,6 +37,9 @@ export function formatValue(col: Pick<Column, 'type' | 'options'>, v: CellValue)
       return typeof v === 'number' ? `${Math.round(v * 1000) / 10}%` : String(v);
     case 'date':
       return formatDate(v);
+    case 'createdAt':
+    case 'modifiedAt':
+      return formatDateTime(v);
     case 'checkbox':
       return v ? '✓' : '';
     default:

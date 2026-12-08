@@ -58,6 +58,10 @@ export interface Config {
   webDistDir: string;
   logLevel: string;
   maxUploadBytes: number;
+  /** Days a deleted sheet, workspace, report or dashboard stays in the recycle bin. */
+  trashRetentionDays: number;
+  /** Let webhooks reach loopback and private addresses. Off in production; on only for development and tests. */
+  webhooksAllowPrivate: boolean;
   trustedProxies?: string[];
   formCaptcha?: { siteKey: string; secret: string };
 }
@@ -146,6 +150,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     trustedProxies: list(env.TRUSTED_PROXY_CIDRS, []),
     formCaptcha: captchaSiteKey && captchaSecret ? { siteKey: captchaSiteKey, secret: captchaSecret } : undefined,
     maxUploadBytes: Number(env.MAX_UPLOAD_MB ?? 50) * 1024 * 1024,
+    webhooksAllowPrivate: env.WEBHOOKS_ALLOW_PRIVATE === 'true',
+    trashRetentionDays: Math.max(1, Math.min(3650, Math.trunc(Number(env.TRASH_RETENTION_DAYS ?? 30)) || 30)),
   };
 }
 

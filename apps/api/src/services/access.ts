@@ -18,13 +18,18 @@ export interface SheetRecord {
   workspaceId: string;
   name: string;
   settings: SheetSettings;
+  isTemplate: boolean;
+  folderId: string | null;
   createdBy: string;
   createdAt: string;
   updatedAt: string;
 }
 
 export async function getSheetRecord(q: Queryable, sheetId: string): Promise<SheetRecord | null> {
-  const rows = await q.query<Record<string, unknown>>('SELECT * FROM sheets WHERE id = $1', [sheetId]);
+  const rows = await q.query<Record<string, unknown>>(
+    'SELECT s.* FROM sheets s JOIN workspaces w ON w.id = s.workspace_id WHERE s.id = $1 AND s.deleted_at IS NULL AND w.deleted_at IS NULL',
+    [sheetId],
+  );
   const r = rows[0];
   if (!r) return null;
   return {
@@ -32,6 +37,8 @@ export async function getSheetRecord(q: Queryable, sheetId: string): Promise<She
     workspaceId: r.workspace_id as string,
     name: r.name as string,
     settings: json<SheetSettings>(r.settings, {}),
+    isTemplate: r.is_template === true,
+    folderId: (r.folder_id as string | null) ?? null,
     createdBy: r.created_by as string,
     createdAt: iso(r.created_at),
     updatedAt: iso(r.updated_at),
@@ -50,7 +57,7 @@ export interface Access {
  */
 export async function effectiveAccess(q: Queryable, user: AuthUser, scope: { workspaceId: string; sheetId?: string }): Promise<Access> {
   const rows = await q.query<{ role: Role; user_type: UserType }>(
-    `SELECT role, user_type FROM shares
+    `SELECT role, user_type FROM access_shares
       WHERE email = $1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > $2)
         AND (workspace_id = $3 OR sheet_id = $4)`,
     [user.email, new Date().toISOString(), scope.workspaceId, scope.sheetId ?? '__none__'],
@@ -67,6 +74,8 @@ const CAPABILITY_TEXT: Record<Capability, string> = {
   editRows: 'add, delete or move rows',
   attach: 'manage attachments',
   sendUpdateRequest: 'send update requests',
+  requestProof: 'request proof reviews',
+  manageWebhooks: 'manage webhooks',
   manageForms: 'manage intake forms',
   editColumns: 'change columns',
   editSummaryDefinitions: 'change summary field definitions',
@@ -94,7 +103,7 @@ export async function requireSheet(q: Queryable, user: AuthUser, sheetId: string
 }
 
 export async function requireWorkspace(q: Queryable, user: AuthUser, workspaceId: string, capability: Capability) {
-  const ws = (await q.query<{ id: string; name: string }>('SELECT id, name FROM workspaces WHERE id = $1', [workspaceId]))[0];
+  const ws = (await q.query<{ id: string; name: string; is_template: boolean }>('SELECT id, name, is_template FROM workspaces WHERE id = $1 AND deleted_at IS NULL', [workspaceId]))[0];
   if (!ws) throw notFound('Workspace not found');
   const access = await effectiveAccess(q, user, { workspaceId });
   if (!access.role) throw notFound('Workspace not found or you do not have access');

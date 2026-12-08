@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { dashboardRefs, parseDashboardDefinition, type DashboardDefinition, type WidgetData } from '@gridworks/shared';
 import type { AppContext } from '../context.js';
+import { moveToTrash } from '../services/trash.js';
 import { toJson } from '../db/index.js';
 import { badRequest } from '../errors.js';
 import { requireWorkspace } from '../services/access.js';
@@ -89,10 +90,7 @@ export function dashboardRoutes(app: FastifyInstance, ctx: AppContext) {
   app.delete('/api/dashboards/:id', async (req, reply) => {
     const { id } = params<{ id: string }>(req);
     await requireAsset(db, currentUser(req), 'dashboard', id, 'delete');
-    await db.tx(async (q) => {
-      await q.query('DELETE FROM dashboards WHERE id = $1', [id]);
-      await q.query(`DELETE FROM asset_shares WHERE asset_type = 'dashboard' AND asset_id = $1`, [id]);
-    });
+    await moveToTrash(db, 'dashboard', id, currentUser(req).email);
     return reply.code(204).send();
   });
 

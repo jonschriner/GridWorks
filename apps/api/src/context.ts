@@ -6,6 +6,7 @@ import type { Authenticator, AuthUser } from './auth/index.js';
 import type { AutomationEngine } from './services/automation/engine.js';
 import type { NotificationService } from './services/notifications.js';
 import type { RealtimeHub } from './services/realtime.js';
+import type { WebhookService } from './services/webhooks.js';
 
 export interface AppContext {
   cfg: Config;
@@ -16,6 +17,7 @@ export interface AppContext {
   automations: AutomationEngine;
   realtime: RealtimeHub;
   notifications: NotificationService;
+  webhooks: WebhookService;
 }
 
 declare module 'fastify' {

@@ -9,6 +9,7 @@ import { createStorage } from './storage/index.js';
 import { AutomationEngine } from './services/automation/engine.js';
 import { NotificationService } from './services/notifications.js';
 import { RealtimeHub } from './services/realtime.js';
+import { WebhookService } from './services/webhooks.js';
 import { isEmpty, seedDemo } from './seed.js';
 
 /** Create DB + drivers, run migrations, and seed demo data when configured and empty. */
@@ -27,6 +28,8 @@ export async function createContext(cfg: Config, log: (m: string) => void = cons
   if (db.mutations) realtime.attach(db.mutations);
   const notifications = new NotificationService({ db, email, cfg, hub: realtime, log: (m, e) => log(`${m}: ${e instanceof Error ? e.message : String(e)}`) });
   if (db.mutations) notifications.attach(db.mutations);
+  const webhooks = new WebhookService({ db, cfg, log: (m, e) => log(`${m}: ${e instanceof Error ? e.message : String(e)}`) });
+  if (db.mutations) webhooks.attach(db.mutations);
   return {
     cfg,
     db,
@@ -36,5 +39,6 @@ export async function createContext(cfg: Config, log: (m: string) => void = cons
     automations: new AutomationEngine({ db, email, cfg, notifier: notifications, log: (m, e) => log(`${m}: ${e instanceof Error ? e.message : String(e)}`) }),
     realtime,
     notifications,
+    webhooks,
   };
 }

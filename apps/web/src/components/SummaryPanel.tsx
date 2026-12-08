@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { COLUMN_TYPES, type Column, type ColumnType, type SummaryField } from '@gridworks/shared';
+import { COLUMN_TYPES, isCalculatedType, type Column, type ColumnType, type SummaryField } from '@gridworks/shared';
 import { api } from '../api';
 import { editorText, parseEditorText } from '../format';
 import { CellView } from './CellView';
@@ -120,7 +120,7 @@ export function SummaryPanel({ sheetId, fields, canEdit, canDefine, onFields, on
             <h4>Add field</h4>
             <input placeholder="Field name" value={newName} onChange={(e) => setNewName(e.target.value)} />
             <select value={newType} onChange={(e) => setNewType(e.target.value as ColumnType)}>
-              {COLUMN_TYPES.filter((t) => t !== 'formula').map((t) => (
+              {COLUMN_TYPES.filter((t) => !isCalculatedType(t)).map((t) => (
                 <option key={t}>{t}</option>
               ))}
             </select>

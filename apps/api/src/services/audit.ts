@@ -10,7 +10,7 @@ export interface AuditInput {
   oldValue?: unknown;
   newValue?: unknown;
   userEmail: string;
-  via?: 'app' | 'update_request' | 'seed' | 'api' | 'form' | 'automation' | 'schedule' | 'admin';
+  via?: 'app' | 'update_request' | 'seed' | 'api' | 'form' | 'automation' | 'schedule' | 'admin' | 'proof';
 }
 
 const AUDIT_CHUNK = 500;

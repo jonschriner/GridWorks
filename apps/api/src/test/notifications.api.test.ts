@@ -161,7 +161,7 @@ describe('API notifications', () => {
 
   it('per-user preferences control in-app and email delivery', async () => {
     const defaults = (await env.as(PAT).get('/api/notifications/preferences')).json<NotificationPreference[]>();
-    assert.deepEqual(defaults.map((p) => p.type), ['mention', 'assignment', 'update_request', 'automation', 'share']);
+    assert.deepEqual(defaults.map((p) => p.type), ['mention', 'assignment', 'update_request', 'automation', 'share', 'proof', 'approval']);
     assert.ok(defaults.every((p) => p.inApp));
     assert.equal(defaults.find((p) => p.type === 'share')!.emailable, false);
 

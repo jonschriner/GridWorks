@@ -2,8 +2,10 @@ import {
   checkDefinition,
   dateTriggerDue,
   evaluateGroup,
+  lastScheduledOccurrence,
   can,
   type ActionResult,
+  type ApprovalDecision,
   type AutomationDefinition,
   type CellValue,
   type Column,
@@ -17,7 +19,7 @@ import type { EmailSender } from '../../email/index.js';
 import type { NotificationService } from '../notifications.js';
 import { effectiveAccess, getSheetRecord, type SheetRecord } from '../access.js';
 import { loadColumns, loadRawRows, loadRows } from '../sheetData.js';
-import { executeAction, type RowEvent } from './actions.js';
+import { executeAction, notifyDigest, type ActionEnv, type RowEvent } from './actions.js';
 import { finishRun, insertRun, listDateRules, listRules, pruneRuns, type StoredRule } from './store.js';
 
 /** Automation-caused changes carry this marker so rules cannot trigger each other forever. */
@@ -44,6 +46,13 @@ export interface EngineDeps {
 }
 
 const ROOT: Origin = { depth: 0, chain: [] };
+const MAX_ROWS_PER_SCHEDULED_RUN = 500;
+
+/** Rows keep their original membership for the rest of the run, but later actions see their latest values (even if they no longer meet the conditions). */
+async function matchingAfter<T extends { id: string }>(rows: T[], reload: () => Promise<T[]>): Promise<T[]> {
+  const latest = new Map((await reload()).map((r) => [r.id, r]));
+  return rows.map((r) => latest.get(r.id) ?? r);
+}
 const errMessage = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export class AutomationEngine {
@@ -59,7 +68,7 @@ export class AutomationEngine {
   /** True when the sheet has an enabled rule a row event could fire; lets bulk callers skip per-row dispatch entirely. */
   async hasRowRules(sheetId: string): Promise<boolean> {
     try {
-      return (await listRules(this.deps.db, sheetId, true)).some((r) => r.definition.trigger.type !== 'date_reached');
+      return (await listRules(this.deps.db, sheetId, true)).some((r) => ['row_added', 'row_changed', 'row_added_or_changed'].includes(r.definition.trigger.type));
     } catch {
       return true;
     }
@@ -84,7 +93,7 @@ export class AutomationEngine {
       const changes = Object.fromEntries(event.changes.map((c) => [c.columnId, c]));
       for (const rule of rules) {
         const def = rule.definition;
-        if (def.trigger.type === 'date_reached') continue;
+        if (!('when' in def.trigger)) continue;
         const ctx = { values: row.values, changes };
         if (!evaluateGroup(def.trigger.when, ctx) || !evaluateGroup(def.conditions, ctx)) continue;
         await this.execute(rule, event.rowId, wanted, origin, event.actor, null);
@@ -105,7 +114,7 @@ export class AutomationEngine {
       }
       for (const rule of await listDateRules(this.deps.db)) {
         try {
-          fired += await this.fireDateRule(rule, now);
+          fired += rule.definition.trigger.type === 'scheduled' ? await this.fireScheduledRule(rule, now) : await this.fireDateRule(rule, now);
         } catch (e) {
           this.log(`automation date rule ${rule.id} failed`, e);
         }
@@ -151,6 +160,107 @@ export class AutomationEngine {
     return fired;
   }
 
+  /** Settled approval: run rules that listen for it. The caller has already recorded the outcome on the row. */
+  async dispatchApproval(e: { sheetId: string; rowId: string; outcome: ApprovalDecision; approver: string; comment: string | null; actor: string }, origin: Origin = ROOT): Promise<void> {
+    try {
+      const rules = (await listRules(this.deps.db, e.sheetId, true)).filter((r) => {
+        const t = r.definition.trigger;
+        return t.type === 'approval_decided' && (t.outcome === 'any' || t.outcome === e.outcome);
+      });
+      if (!rules.length) return;
+      const columns = await loadColumns(this.deps.db, e.sheetId);
+      const row = (await loadRows(this.deps.db, e.sheetId, columns)).find((r) => r.id === e.rowId);
+      if (!row) return;
+      const vars = { approval: e.outcome === 'approved' ? 'Approved' : 'Declined', approver: e.approver, approvalComment: e.comment ?? '' };
+      for (const rule of rules) {
+        if (!evaluateGroup(rule.definition.conditions, { values: row.values, changes: {} })) continue;
+        await this.execute(rule, e.rowId, 'approval_decided', origin, e.actor, null, vars);
+      }
+    } catch (err) {
+      this.log('approval dispatch failed', err);
+    }
+  }
+
+  /** Fire a scheduled rule for the latest occurrence that is due, once, however many servers or ticks see it. */
+  private async fireScheduledRule(rule: StoredRule, now: number): Promise<number> {
+    const trigger = rule.definition.trigger;
+    if (trigger.type !== 'scheduled') return 0;
+    const occ = lastScheduledOccurrence(trigger, now, this.deps.cfg.automations.timeZone, DATE_LOOKBACK_MS);
+    if (!occ || (rule.enabledAt && occ.at <= Date.parse(rule.enabledAt))) return 0;
+    const { db } = this.deps;
+    const runId = await insertRun(db, { ruleId: rule.id, sheetId: rule.sheetId, rowId: null, trigger: 'scheduled', triggerKey: occ.key, status: 'running', depth: 0 }, new Date(now).toISOString());
+    if (!runId) return 0;
+    const results: ActionResult[] = [];
+    const followUps: RowEvent[] = [];
+    let status: RunStatus = 'success';
+    let error: string | null = null;
+    try {
+      const matched = await this.performScheduled(rule, results, followUps);
+      if (!matched) status = 'skipped';
+      if (!matched) error = 'No rows met the conditions.';
+    } catch (e) {
+      status = 'failed';
+      error = errMessage(e);
+    }
+    await finishRun(db, runId, status, error, results);
+    if (status === 'failed') await this.deps.notifier?.automationFailed({ sheetId: rule.sheetId, rowId: null, owner: rule.owner, ruleName: rule.name, error: error ?? 'Unknown error' }).catch(() => undefined);
+    for (const ev of followUps) await this.dispatch(ev, { depth: 1, chain: [rule.id] });
+    return status === 'skipped' ? 0 : 1;
+  }
+
+  /** Run a scheduled rule's actions over every row that meets its conditions. Returns how many rows matched. */
+  private async performScheduled(rule: StoredRule, results: ActionResult[], followUps: RowEvent[]): Promise<number> {
+    const { db } = this.deps;
+    const sheet = await getSheetRecord(db, rule.sheetId);
+    if (!sheet) throw new Error('The sheet no longer exists.');
+    const owner = await this.resolveOwner(rule.owner);
+    const access = await effectiveAccess(db, owner, { workspaceId: sheet.workspaceId, sheetId: sheet.id });
+    if (!access.role || !can(access.role, access.userType, 'editCells')) throw new Error(`${rule.owner} no longer has edit access to this sheet; ask a current editor to re-save the rule.`);
+    const columns = await loadColumns(db, sheet.id);
+    const problems = checkDefinition(rule.definition, columns);
+    if (problems.errors.length) throw new Error(`The rule no longer matches the sheet: ${problems.errors[0]}`);
+    const all = () => loadRows(db, sheet.id, columns);
+    let rows = (await all()).filter((r) => evaluateGroup(rule.definition.conditions, { values: r.values, changes: {} }));
+    if (!rows.length) return 0;
+    if (rows.length > MAX_ROWS_PER_SCHEDULED_RUN) throw new Error(`${rows.length} rows matched; a scheduled rule acts on at most ${MAX_ROWS_PER_SCHEDULED_RUN}. Narrow its conditions.`);
+    const tz = this.deps.cfg.automations.timeZone;
+    const gone = new Set<string>();
+    const envFor = (r: { id: string; values: Record<string, CellValue> }): ActionEnv => ({ db, email: this.deps.email, notifier: this.deps.notifier, cfg: this.deps.cfg, now: this.clock(), sheet, rowId: r.id, values: r.values, columns, owner, ownerRole: access.role!, actor: rule.owner, ruleId: rule.id });
+    for (const action of rule.definition.actions) {
+      const live = rows.filter((r) => !gone.has(r.id));
+      if (!live.length) {
+        results.push({ type: action.type, ok: true, message: 'Skipped: no rows left on this sheet.' });
+        continue;
+      }
+      try {
+        if (action.type === 'notify') {
+          const out = await notifyDigest(action, envFor(live[0]), live.map((r) => ({ rowId: r.id, values: r.values })));
+          results.push({ type: action.type, ok: true, message: out.message });
+          continue;
+        }
+        let failed = 0;
+        let firstError = '';
+        for (const r of live) {
+          try {
+            const out = await executeAction(action, envFor(r), tz);
+            followUps.push(...out.events);
+            if (out.rowGone) gone.add(r.id);
+          } catch (e) {
+            failed++;
+            firstError ||= errMessage(e);
+          }
+        }
+        results.push({ type: action.type, ok: failed === 0, message: failed ? `Failed for ${failed} of ${live.length} rows: ${firstError}` : `Applied to ${live.length} row${live.length === 1 ? '' : 's'}.` });
+        if (failed === live.length) throw new Error(firstError);
+        if (followUps.length) rows = await matchingAfter(rows, all);
+      } catch (e) {
+        if (!results.some((x) => x.type === action.type && !x.ok)) results.push({ type: action.type, ok: false, message: errMessage(e) });
+        throw e;
+      }
+    }
+    return rows.length;
+  }
+
   private collectDue(out: { rowId: string; key: string }[], rowId: string, value: unknown, t: Extract<AutomationDefinition['trigger'], { type: 'date_reached' }>, tz: string, earliest: number, now: number) {
     const at = dateTriggerDue(value, t.offsetDays, t.time, tz);
     if (at === null || at > now || at <= earliest) return;
@@ -158,7 +268,7 @@ export class AutomationEngine {
   }
 
   /** Record and perform one run. `claimed` is a run row already inserted by the scheduler. */
-  private async execute(rule: StoredRule, rowId: string, trigger: RunTrigger, origin: Origin, actor: string, claimed: string | null): Promise<void> {
+  private async execute(rule: StoredRule, rowId: string, trigger: RunTrigger, origin: Origin, actor: string, claimed: string | null, vars?: Record<string, string>): Promise<void> {
     const { db } = this.deps;
     const now = new Date(this.clock()).toISOString();
     const base = { ruleId: rule.id, sheetId: rule.sheetId, rowId, trigger, depth: origin.depth };
@@ -175,7 +285,7 @@ export class AutomationEngine {
       let error: string | null = null;
       const followUps: RowEvent[] = [];
       try {
-        await this.perform(rule, rowId, actor, results, followUps);
+        await this.perform(rule, rowId, actor, results, followUps, vars);
       } catch (e) {
         status = 'failed';
         error = errMessage(e);
@@ -191,7 +301,7 @@ export class AutomationEngine {
     }
   }
 
-  private async perform(rule: StoredRule, rowId: string, actor: string, results: ActionResult[], followUps: RowEvent[]): Promise<void> {
+  private async perform(rule: StoredRule, rowId: string, actor: string, results: ActionResult[], followUps: RowEvent[], vars?: Record<string, string>): Promise<void> {
     const { db } = this.deps;
     const sheet = await getSheetRecord(db, rule.sheetId);
     if (!sheet) throw new Error('The sheet no longer exists.');
@@ -211,7 +321,7 @@ export class AutomationEngine {
         continue;
       }
       try {
-        const out = await executeAction(action, { db, email: this.deps.email, notifier: this.deps.notifier, cfg: this.deps.cfg, now: this.clock(), sheet, rowId, values, columns, owner, ownerRole: access.role, actor }, tz);
+        const out = await executeAction(action, { db, email: this.deps.email, notifier: this.deps.notifier, cfg: this.deps.cfg, now: this.clock(), sheet, rowId, values, columns, owner, ownerRole: access.role, actor, vars, ruleId: rule.id }, tz);
         results.push({ type: action.type, ok: true, message: out.message });
         followUps.push(...out.events);
         gone = out.rowGone === true;

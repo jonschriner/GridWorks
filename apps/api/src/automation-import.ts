@@ -104,7 +104,7 @@ function parseTrigger(raw: string): ParsedTrigger | string {
 
 /* ---------------------------------- actions --------------------------------- */
 
-type ActionKind = AutomationAction['type'];
+type ActionKind = Exclude<AutomationAction['type'], 'request_approval'>;
 const SUPPORTED: Record<string, ActionKind> = {
   'alert someone': 'notify',
   'request an update': 'request_update',

@@ -13,6 +13,8 @@ export const touchSheet = (q: Queryable, sheetId: string) => q.query('UPDATE she
 
 export const lockedError = () => forbidden('This row is locked. Only sheet admins can change it.');
 
+export const lockedColumnError = (name: string) => forbidden(`The column "${name}" is locked. Only sheet admins can change it.`);
+
 export interface UpdateCellsOptions {
   sheetId: string;
   rowId: string;
@@ -27,7 +29,7 @@ export interface UpdateCellsOptions {
 type Db = { tx: <T>(fn: (q: Queryable) => Promise<T>) => Promise<T> };
 
 /** Validate `updates` against the columns and merge them into `current`; returns the new cells and the changes. */
-function mergeCells(cols: Column[], current: Record<string, CellRaw>, updates: Record<string, unknown>, allowedColumnIds?: string[], lenientChoices = false) {
+function mergeCells(cols: Column[], current: Record<string, CellRaw>, updates: Record<string, unknown>, canEditLocked: boolean, allowedColumnIds?: string[], lenientChoices = false) {
   const names = cols.map((c) => c.name);
   const cells = { ...current };
   const changes: CellChange[] = [];
@@ -38,6 +40,7 @@ function mergeCells(cols: Column[], current: Record<string, CellRaw>, updates: R
     const next = normalizeCell(col, value, names, { lenientChoices });
     const prev = cells[colId] ?? null;
     if (prev === next) continue;
+    if (col.options.locked && !canEditLocked) throw lockedColumnError(col.name);
     if (next === null) delete cells[colId];
     else cells[colId] = next;
     changes.push({ columnId: colId, from: prev, to: next });
@@ -55,7 +58,7 @@ export async function updateCells(db: Db, opts: UpdateCellsOptions): Promise<Cel
     if (!rows.length) throw notFound('Row not found');
     if (bool(rows[0].locked) && !opts.canEditLocked) throw lockedError();
     const cols = await loadColumns(q, opts.sheetId);
-    const { cells, changes } = mergeCells(cols, json<Record<string, CellRaw>>(rows[0].cells, {}), opts.updates, opts.allowedColumnIds);
+    const { cells, changes } = mergeCells(cols, json<Record<string, CellRaw>>(rows[0].cells, {}), opts.updates, opts.canEditLocked, opts.allowedColumnIds);
     if (changes.length) {
       await q.query('UPDATE sheet_rows SET cells = $2::jsonb, updated_at = $3, updated_by = $4 WHERE id = $1', [opts.rowId, toJson(cells), nowIso(), opts.userEmail]);
       await writeAudit(
@@ -94,7 +97,7 @@ export async function bulkUpdateCells(
     const row = byId.get(rowId);
     if (!row) throw notFound('Row not found');
     if (row.locked && !opts.canEditLocked) throw lockedError();
-    const { cells, changes } = mergeCells(opts.columns, row.cells, updates, undefined, opts.restore);
+    const { cells, changes } = mergeCells(opts.columns, row.cells, updates, opts.canEditLocked, undefined, opts.restore);
     if (!changes.length) continue;
     writes.push({ id: rowId, cells });
     for (const c of changes) audits.push({ sheetId: opts.sheetId, rowId, columnId: c.columnId, action: 'cell.update', oldValue: c.from, newValue: c.to, userEmail: opts.userEmail, via: opts.via });

@@ -1,10 +1,10 @@
 import type { FastifyInstance } from 'fastify';
-import type { CellChange, Column } from '@gridworks/shared';
+import { isCalculatedType, type CellChange, type Column } from '@gridworks/shared';
 import { EMAIL_RE } from '../auth/index.js';
 import type { AppContext } from '../context.js';
 import { iso, isoOrNull, json } from '../db/index.js';
 import { badRequest, conflict, gone, notFound } from '../errors.js';
-import { requireSheet } from '../services/access.js';
+import { getSheetRecord, requireSheet } from '../services/access.js';
 import { updateCells } from '../services/cells.js';
 import { loadColumns, loadRows } from '../services/sheetData.js';
 import { createUpdateRequest } from '../services/updateRequests.js';
@@ -42,7 +42,8 @@ const mapRequest = (r: UpdateRequestRow) => ({
   revokedAt: isoOrNull(r.revoked_at),
 });
 
-const editable = (c: Column) => c.type !== 'formula';
+/** Respondents can fill in typed columns that are not locked; formula, system and locked columns are off limits. */
+const editable = (c: Column) => !isCalculatedType(c.type) && !c.options.locked;
 
 export function updateRequestRoutes(app: FastifyInstance, ctx: AppContext) {
   const { db, cfg } = ctx;
@@ -61,7 +62,7 @@ export function updateRequestRoutes(app: FastifyInstance, ctx: AppContext) {
     for (const id of columnIds) {
       const c = cols.find((x) => x.id === id);
       if (!c) throw badRequest(`Unknown column ${id}`);
-      if (!editable(c)) throw badRequest(`"${c.name}" is a formula column and cannot be requested.`);
+      if (!editable(c)) throw badRequest(`"${c.name}" is a formula, system or locked column and cannot be requested.`);
     }
     columnIds = [...new Set(columnIds)];
     const days = b.expiresInDays ?? DEFAULT_EXPIRY_DAYS;
@@ -111,6 +112,7 @@ export function updateRequestRoutes(app: FastifyInstance, ctx: AppContext) {
     const ur = mapRequest(r);
     if (ur.revokedAt) throw gone('This update request was cancelled by the sender.');
     if (Date.parse(ur.expiresAt) <= Date.now()) throw gone('This update request link has expired.');
+    if (!(await getSheetRecord(db, ur.sheetId))) throw gone('The sheet for this request no longer exists.');
     return ur;
   }
 

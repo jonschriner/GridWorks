@@ -3,6 +3,7 @@
  * inference, lenient value coercion, outline levels -> parent rows, and Excel formula translation.
  */
 import { parseFormula, type Node } from './formula/parser.js';
+import { joinMulti, splitMulti } from './multi.js';
 import type { CellRaw, Column, ColumnOptions, ColumnType } from './types.js';
 
 export type ImportCell = string | number | boolean | null;
@@ -231,6 +232,10 @@ export interface CoerceContext {
   dateOrder?: DateOrder;
   percentScale?: 'fraction' | 'whole';
   choices?: readonly string[];
+  /** Dropdown/contact column that holds several values. */
+  multi?: boolean;
+  /** False lets a dropdown take values outside its list. */
+  restrict?: boolean;
 }
 
 export type Coerced = { ok: true; value: CellRaw } | { ok: false; error: string };
@@ -272,16 +277,35 @@ export function coerceImportValue(type: ColumnType, raw: ImportCell | undefined,
     }
     case 'dropdown': {
       const choices = ctx.choices ?? [];
-      if (choices.length === 0) return ok(str);
+      const free = choices.length === 0 || ctx.restrict === false;
+      const notOne = () => fail(`is not one of the options (${choices.slice(0, 5).join(', ')}${choices.length > 5 ? ', …' : ''})`);
+      if (ctx.multi) {
+        const items = splitMulti(str);
+        if (!items.length) return ok(null);
+        if (free) return ok(joinMulti(items));
+        const hits = items.map((i) => choices.find((c) => c.toLowerCase() === i.toLowerCase()));
+        return hits.every((h): h is string => h !== undefined) ? ok(joinMulti(hits)) : notOne();
+      }
+      if (free) return ok(str);
       const hit = choices.find((c) => c.toLowerCase() === str.toLowerCase());
-      return hit ? ok(hit) : fail(`is not one of the options (${choices.slice(0, 5).join(', ')}${choices.length > 5 ? ', …' : ''})`);
+      return hit ? ok(hit) : notOne();
     }
     case 'contact': {
+      if (ctx.multi) {
+        const emails = [...new Set((str.match(/[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+/g) ?? []).map((e) => e.toLowerCase()))];
+        return emails.length ? ok(joinMulti(emails)) : fail('has no email address');
+      }
       const e = extractEmail(str);
       return e ? ok(e) : fail('is not an email address');
     }
     case 'formula':
       return fail('is a formula column and cannot be imported into');
+    case 'autoNumber':
+    case 'createdBy':
+    case 'createdAt':
+    case 'modifiedBy':
+    case 'modifiedAt':
+      return fail('is a system column and cannot be imported into');
   }
 }
 

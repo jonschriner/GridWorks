@@ -90,7 +90,7 @@ export function UpdateRequestPage({ token }: { token: string }) {
                       <CellView column={asCol(c)} value={data.values[c.id] ?? null} readOnly />
                     ) : c.type === 'checkbox' ? (
                       <input type="checkbox" checked={values[c.id] === true} onChange={(e) => setValues({ ...values, [c.id]: e.target.checked })} />
-                    ) : c.type === 'dropdown' ? (
+                    ) : c.type === 'dropdown' && !c.options.multi ? (
                       <select value={String(values[c.id] ?? '')} onChange={(e) => setValues({ ...values, [c.id]: e.target.value })}>
                         <option value="">—</option>
                         {(c.options.choices ?? []).map((o) => (

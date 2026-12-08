@@ -68,7 +68,13 @@ export function prepareExport(p: SheetPayload, sel: ExportSelection): ExportData
   };
 }
 
-const displayType = (c: Pick<Column, 'type' | 'options'>): string => (c.type === 'formula' ? c.options.format ?? 'text' : c.type);
+const displayType = (c: Pick<Column, 'type' | 'options'>): string => {
+  if (c.type === 'formula') return c.options.format ?? 'text';
+  if (c.type === 'createdBy' || c.type === 'modifiedBy') return 'contact';
+  if (c.type === 'createdAt' || c.type === 'modifiedAt') return 'date';
+  if (c.type === 'autoNumber') return typeof c.options.autoNumber === 'object' && (c.options.autoNumber.prefix || c.options.autoNumber.suffix || c.options.autoNumber.digits) ? 'text' : 'number';
+  return c.type;
+};
 
 const DATE = /^(\d{4})-(\d{2})-(\d{2})/;
 

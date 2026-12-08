@@ -2,7 +2,7 @@ import { cellToText, parseCellText } from './clipboard.js';
 import { fillSeries } from './fill.js';
 import type { CellDelta } from './history.js';
 import type { CellRange } from './range.js';
-import type { CellRaw, Column, Row } from './types.js';
+import { isCalculatedType, type CellRaw, type Column, type Row } from './types.js';
 
 type PlanRow = Pick<Row, 'id' | 'cells' | 'values' | 'locked'>;
 type PlanColumn = Pick<Column, 'id' | 'type' | 'options'>;
@@ -42,7 +42,7 @@ const same = (col: PlanColumn, a: CellRaw | undefined, b: CellRaw | undefined) =
 export function describeSkips(s: SkipCounts): string {
   const parts: string[] = [];
   if (s.invalid) parts.push(`${s.invalid} didn’t fit their column type`);
-  if (s.readOnly) parts.push(`${s.readOnly} in formula columns`);
+  if (s.readOnly) parts.push(`${s.readOnly} in formula or system columns`);
   if (s.locked) parts.push(`${s.locked} in locked rows`);
   if (s.noRows) parts.push(`${s.noRows} below the last row (you can’t add rows)`);
   return parts.length ? `Skipped ${parts.join(', ')}.` : '';
@@ -104,7 +104,7 @@ export function planPaste(input: PasteInput): EditPlan {
       if (ci >= columns.length) break;
       const col = columns[ci];
       const parsed = parseCellText(col, text(j));
-      if (col.type === 'formula') {
+      if (isCalculatedType(col.type)) {
         plan.skipped.readOnly++;
         continue;
       }
@@ -129,7 +129,7 @@ export function planClear(rows: PlanRow[], columns: PlanColumn[], target: Select
     for (let c = target.c1; c <= target.c2; c++) {
       const col = columns[c];
       if (!col) continue;
-      if (col.type === 'formula') plan.skipped.readOnly++;
+      if (isCalculatedType(col.type)) plan.skipped.readOnly++;
       else if (row.locked && !canEditLocked) plan.skipped.locked++;
       else setCell(plan, row, col, col.type === 'checkbox' ? false : null);
     }
@@ -187,7 +187,7 @@ export function planFill(rows: PlanRow[], columns: PlanColumn[], source: CellRan
       const dst = columns[c];
       const src = columns[seedCols[k % seedCols.length]];
       if (!dst) return;
-      if (dst.type === 'formula') plan.skipped.readOnly++;
+      if (isCalculatedType(dst.type)) plan.skipped.readOnly++;
       else if (row.locked && !canEditLocked) plan.skipped.locked++;
       else {
         const raw = row.cells[src.id] ?? null;

@@ -19,10 +19,11 @@ import {
   type ReportSource,
   type Role,
   type UserType,
+  isCalculatedType,
 } from '@gridworks/shared';
 import type { AuthUser } from '../auth/index.js';
 import type { Queryable } from '../db/index.js';
-import { loadColumns, loadRawRows } from './sheetData.js';
+import { loadColumns, loadRawRows, withSystemCells } from './sheetData.js';
 
 export interface VisibleSheet {
   id: string;
@@ -45,13 +46,13 @@ export async function visibleSheets(q: Queryable, user: AuthUser, sources: reado
   const wsIds = [...new Set(sources.filter((s) => s.type === 'workspace').map((s) => s.id))];
   type SheetRow = { id: string; workspace_id: string; name: string; workspace_name: string };
   const found = new Map<string, SheetRow>();
-  const base = 'SELECT s.id, s.workspace_id, s.name, w.name AS workspace_name FROM sheets s JOIN workspaces w ON w.id = s.workspace_id';
+  const base = 'SELECT s.id, s.workspace_id, s.name, w.name AS workspace_name FROM sheets s JOIN workspaces w ON w.id = s.workspace_id AND s.deleted_at IS NULL AND w.deleted_at IS NULL';
   if (sheetIds.length) for (const r of await q.query<SheetRow>(`${base} WHERE s.id IN (${placeholders(sheetIds.length)})`, sheetIds)) found.set(r.id, r);
   if (wsIds.length) for (const r of await q.query<SheetRow>(`${base} WHERE s.workspace_id IN (${placeholders(wsIds.length)})`, wsIds)) found.set(r.id, r);
   if (!found.size) return [];
 
   const shares = await q.query<{ workspace_id: string | null; sheet_id: string | null; role: Role; user_type: UserType }>(
-    `SELECT workspace_id, sheet_id, role, user_type FROM shares WHERE email = $1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > $2)`,
+    `SELECT workspace_id, sheet_id, role, user_type FROM access_shares WHERE email = $1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > $2)`,
     [user.email, new Date().toISOString()],
   );
   const out: VisibleSheet[] = [];
@@ -70,7 +71,7 @@ export async function sheetInSources(q: Queryable, sheetId: string, sources: rea
   if (sources.some((s) => s.type === 'sheet' && s.id === sheetId)) return true;
   const ws = sources.filter((s) => s.type === 'workspace').map((s) => s.id);
   if (!ws.length) return false;
-  const rows = await q.query(`SELECT 1 FROM sheets WHERE id = $1 AND workspace_id IN (${placeholders(ws.length, 2)})`, [sheetId, ...ws]);
+  const rows = await q.query(`SELECT 1 FROM sheets WHERE id = $1 AND deleted_at IS NULL AND workspace_id IN (${placeholders(ws.length, 2)}) AND NOT EXISTS (SELECT 1 FROM workspaces w WHERE w.id = sheets.workspace_id AND w.deleted_at IS NOT NULL)`, [sheetId, ...ws]);
   return rows.length > 0;
 }
 
@@ -83,7 +84,7 @@ export interface SheetValues {
 export async function loadSheetValues(q: Queryable, sheetId: string, columns?: Column[]): Promise<SheetValues> {
   const cols = columns ?? (await loadColumns(q, sheetId));
   const ordered = orderTree(await loadRawRows(q, sheetId));
-  const values = computeSheet(cols, ordered);
+  const values = computeSheet(cols, withSystemCells(cols, ordered));
   return { columns: cols, rows: ordered.map((r) => ({ id: r.id, cells: r.cells, values: values.get(r.id) ?? {}, locked: r.locked })) };
 }
 
@@ -107,7 +108,7 @@ export function reportRowsForSheet(def: Pick<ReportDefinition, 'columns'>, sheet
         const sc = mapping[rc.id];
         values[rc.id] = sc ? (r.values[sc.id] ?? null) : null;
         cells[rc.id] = sc ? (r.cells[sc.id] ?? null) : null;
-        if (!sc || sc.type === 'formula') readOnly.push(rc.id);
+        if (!sc || isCalculatedType(sc.type)) readOnly.push(rc.id);
       }
     }
     return { id: r.id, sheetId: sheet.id, sheetName: sheet.name, workspaceName: sheet.workspaceName, values, cells, canEdit: canEditSheet && (!r.locked || admin), readOnly, locked: r.locked };

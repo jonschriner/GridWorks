@@ -1,8 +1,10 @@
-import { useEffect, useState } from 'react';
-import type { Attachment, AuditEntry, Column, Comment, Row } from '@gridworks/shared';
+import { useEffect, useMemo, useState } from 'react';
+import { PROOF_ACCEPT, PROOF_TYPE_LABEL, type ApprovalInfo, type Attachment, type AuditEntry, type Column, type Comment, type ProofSummary, type Row } from '@gridworks/shared';
 import { api, type UpdateRequestInfo } from '../api';
 import { formatValue, initials, relTime } from '../format';
+import { sheetProofSource } from '../proofSources';
 import { ErrorNote } from './Modal';
+import { ProofViewer } from './ProofViewer';
 
 interface Props {
   sheetId: string;
@@ -19,7 +21,7 @@ interface Props {
   onClose: () => void;
 }
 
-type Tab = 'comments' | 'attachments' | 'history' | 'request';
+type Tab = 'comments' | 'attachments' | 'proofs' | 'history' | 'request' | 'approval';
 
 export function RowPanel(props: Props) {
   const { sheetId, row, columns } = props;
@@ -41,8 +43,14 @@ export function RowPanel(props: Props) {
         <button className={tab === 'attachments' ? 'on' : ''} onClick={() => setTab('attachments')}>
           Files{row.attachmentCount ? ` (${row.attachmentCount})` : ''}
         </button>
+        <button className={tab === 'proofs' ? 'on' : ''} onClick={() => setTab('proofs')}>
+          Proofs
+        </button>
         <button className={tab === 'history' ? 'on' : ''} onClick={() => setTab('history')}>
           History
+        </button>
+        <button className={tab === 'approval' ? 'on' : ''} onClick={() => setTab('approval')}>
+          Approvals
         </button>
         {props.canRequestUpdate && (
           <button className={tab === 'request' ? 'on' : ''} onClick={() => setTab('request')}>
@@ -53,8 +61,10 @@ export function RowPanel(props: Props) {
       <div className="panel-body">
         {tab === 'comments' && <Comments {...props} />}
         {tab === 'attachments' && <Attachments {...props} />}
+        {tab === 'proofs' && <Proofs {...props} />}
         {tab === 'history' && <History {...props} />}
         {tab === 'request' && <RequestUpdate {...props} />}
+        {tab === 'approval' && <Approvals {...props} />}
       </div>
     </aside>
   );
@@ -182,6 +192,89 @@ function Attachments({ sheetId, row, canAttach, onChanged }: Props) {
   );
 }
 
+const PROOF_STATUS_LABEL = { open: 'In review', changes_requested: 'Changes requested', approved: 'Approved' } as const;
+
+function Proofs({ sheetId, row, canComment, canAttach, canRequestUpdate, me, isAdmin, onChanged }: Props) {
+  const [items, setItems] = useState<ProofSummary[]>([]);
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const load = () => api.proofs(sheetId, row.id).then(setItems, (e) => setError(e.message));
+  useEffect(() => {
+    void load();
+  }, [row.id]);
+  const source = useMemo(
+    () => (openId ? sheetProofSource(sheetId, openId, { comment: canComment, attach: canAttach, requestReview: canRequestUpdate }) : null),
+    [sheetId, openId, canComment, canAttach, canRequestUpdate],
+  );
+  const upload = async (files: File[]) => {
+    if (!files.length) return;
+    setBusy(true);
+    setError(null);
+    try {
+      let last: ProofSummary | null = null;
+      for (const f of files) last = await api.uploadProof(sheetId, row.id, f);
+      await load();
+      onChanged();
+      if (files.length === 1 && last) setOpenId(last.id);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div>
+      {items.length === 0 && <p className="muted">No proofs on this row. A proof is a {PROOF_TYPE_LABEL} file people can mark up and approve.</p>}
+      <ul className="files">
+        {items.map((p) => (
+          <li key={p.id} className="proof-item">
+            <button className="link" onClick={() => setOpenId(p.id)}>
+              {p.name}
+            </button>
+            <span className={`pv-status ${p.status}`}>{PROOF_STATUS_LABEL[p.status]}</span>
+            <span className="muted">
+              v{p.currentVersion.version} · {p.openMarkups} open markup{p.openMarkups === 1 ? '' : 's'} · {relTime(p.updatedAt)}
+            </span>
+            {canAttach && (
+              <button
+                className="link danger"
+                onClick={async () => {
+                  if (!confirm(`Delete the proof "${p.name}" with all its versions and markups?`)) return;
+                  await api.deleteProof(sheetId, p.id).catch((e) => setError(e.message));
+                  await load();
+                  onChanged();
+                }}
+              >
+                delete
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+      <ErrorNote error={error} />
+      {canAttach && (
+        <label className="upload">
+          <input type="file" accept={PROOF_ACCEPT} multiple disabled={busy} onChange={(e) => { const picked = Array.from(e.target.files ?? []); e.target.value = ''; void upload(picked); }} />
+          {busy ? 'Uploading…' : 'Upload a proof'}
+        </label>
+      )}
+      {source && (
+        <ProofViewer
+          source={source}
+          me={me}
+          canDeleteAny={isAdmin}
+          onChanged={() => void load()}
+          onClose={() => {
+            setOpenId(null);
+            void load();
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
 function History({ sheetId, row, columns, selectedColumnId }: Props) {
   const [items, setItems] = useState<AuditEntry[]>([]);
   const [allColumns, setAllColumns] = useState(!selectedColumnId);
@@ -223,6 +316,107 @@ function History({ sheetId, row, columns, selectedColumnId }: Props) {
               </div>
             ) : (
               <div className="muted">{h.action.replace('.', ' ')}</div>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+const APPROVAL_LABEL: Record<ApprovalInfo['status'], string> = { pending: 'waiting', approved: 'approved', declined: 'declined', expired: 'expired', cancelled: 'cancelled' };
+
+function Approvals({ sheetId, row, columns, canRequestUpdate, onChanged }: Props) {
+  const [items, setItems] = useState<ApprovalInfo[]>([]);
+  const [emails, setEmails] = useState('');
+  const [message, setMessage] = useState('');
+  const [days, setDays] = useState('14');
+  const [statusColumnId, setStatusColumnId] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const load = () => api.approvals(sheetId, row.id).then(setItems, () => undefined);
+  useEffect(() => {
+    void load();
+  }, [row.id]);
+  const statusCols = columns.filter((c) => (c.type === 'text' || c.type === 'dropdown') && !c.isPrimary);
+  const recipients = emails.split(/[\s,;]+/).filter((e) => e.includes('@'));
+  const send = async () => {
+    setError(null);
+    setBusy(true);
+    try {
+      await api.requestApproval(sheetId, row.id, { recipients, message: message.trim() || undefined, expiresInDays: Number(days), statusColumnId: statusColumnId || undefined });
+      setEmails('');
+      setMessage('');
+      await load();
+      onChanged();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const cancel = async (id: string) => {
+    setError(null);
+    try {
+      await api.cancelApproval(sheetId, id);
+      await load();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+  return (
+    <div className="request approvals">
+      {canRequestUpdate ? (
+        <>
+          <p className="muted">Ask people to approve or decline this row. Each gets a link; no sign-in needed. Everyone must approve; one decline settles it.</p>
+          <label className="field">
+            <span>Approvers' emails</span>
+            <textarea rows={2} value={emails} onChange={(e) => setEmails(e.target.value)} placeholder="boss@hdrinc.com, client@example.com" aria-label="Approver emails" />
+          </label>
+          <label className="field">
+            <span>Message</span>
+            <textarea rows={2} value={message} onChange={(e) => setMessage(e.target.value)} />
+          </label>
+          <label className="field">
+            <span>Keep the status in a column (optional)</span>
+            <select value={statusColumnId} onChange={(e) => setStatusColumnId(e.target.value)} aria-label="Status column">
+              <option value="">Do not record in the sheet</option>
+              {statusCols.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field inline">
+            <span>Expires in</span>
+            <input className="days" type="number" min={1} max={60} value={days} onChange={(e) => setDays(e.target.value)} /> days
+          </label>
+          <ErrorNote error={error} />
+          <button className="primary" disabled={busy || recipients.length === 0} onClick={() => void send()}>
+            Request approval
+          </button>
+        </>
+      ) : (
+        <p className="muted">Only HDR editors can request approvals.</p>
+      )}
+      {items.length > 0 && <h4>Requests for this row</h4>}
+      <ul className="files">
+        {items.map((a) => (
+          <li key={a.id}>
+            <span className={`tag ${a.status}`}>{APPROVAL_LABEL[a.status]}</span> {a.viaAutomation ? 'automation' : a.requestedBy} · {relTime(a.createdAt)}
+            <ul className="approvers">
+              {a.approvers.map((p) => (
+                <li key={p.email}>
+                  {p.email}: <strong>{p.status === 'pending' ? 'no answer yet' : p.status}</strong>
+                  {p.comment ? <span className="muted"> — “{p.comment}”</span> : null}
+                </li>
+              ))}
+            </ul>
+            {a.status === 'pending' && canRequestUpdate && (
+              <button className="link" onClick={() => void cancel(a.id)}>
+                Cancel
+              </button>
             )}
           </li>
         ))}

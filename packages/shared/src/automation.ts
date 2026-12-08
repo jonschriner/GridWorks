@@ -1,4 +1,4 @@
-import type { CellRaw, CellValue, Column, ColumnType } from './types.js';
+import { isCalculatedType, type CellRaw, type CellValue, type Column, type ColumnType } from './types.js';
 
 /*
  * Automation rule model, designed against HDR's Smartsheet workflows: a trigger (row added / changed /
@@ -51,7 +51,28 @@ export const ROW_TRIGGER_TYPES: RowTriggerType[] = ['row_added', 'row_changed', 
 export type AutomationTrigger =
   | { type: RowTriggerType; when: ConditionGroup }
   /** Fires once per row when `offsetDays` (negative = before) from the date in the column is reached at `time` (HH:MM, 24h). */
-  | { type: 'date_reached'; columnId: string; offsetDays: number; time: string };
+  | { type: 'date_reached'; columnId: string; offsetDays: number; time: string }
+  /** Fires at `time` on the matching days; rows that meet the rule's conditions are acted on together (alerts become one digest). */
+  | ScheduledTrigger
+  /** Fires when an approval request on a row is settled: approved by everyone, or declined by anyone. */
+  | { type: 'approval_decided'; outcome: ApprovalTriggerOutcome };
+
+export type ScheduleFrequency = 'daily' | 'weekly' | 'monthly';
+export const SCHEDULE_FREQUENCIES: ScheduleFrequency[] = ['daily', 'weekly', 'monthly'];
+export const WEEKDAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+export interface ScheduledTrigger {
+  type: 'scheduled';
+  frequency: ScheduleFrequency;
+  /** 0 = Sunday .. 6 = Saturday; used when weekly. */
+  weekdays: number[];
+  /** 1-31; 31 means the last day of the month. Used when monthly. */
+  dayOfMonth: number;
+  time: string;
+}
+
+export type ApprovalTriggerOutcome = 'approved' | 'declined' | 'any';
+export const APPROVAL_TRIGGER_OUTCOMES: ApprovalTriggerOutcome[] = ['approved', 'declined', 'any'];
 
 export type Recipient = { type: 'email'; email: string } | { type: 'column'; columnId: string };
 
@@ -72,10 +93,12 @@ export type AutomationAction =
   | { type: 'move_row'; destination: RowDestination }
   | { type: 'copy_row'; destination: RowDestination }
   | { type: 'lock_row' }
-  | { type: 'unlock_row' };
+  | { type: 'unlock_row' }
+  /** Ask people to approve or decline the row. `statusColumnId` ('' = none) is kept at Pending, Approved or Declined. */
+  | { type: 'request_approval'; recipients: Recipient[]; message: string; statusColumnId: string; expiresInDays: number };
 
 export type ActionType = AutomationAction['type'];
-export const ACTION_TYPES: ActionType[] = ['notify', 'request_update', 'set_cell', 'clear_cell', 'record', 'move_row', 'copy_row', 'lock_row', 'unlock_row'];
+export const ACTION_TYPES: ActionType[] = ['notify', 'request_update', 'set_cell', 'clear_cell', 'record', 'move_row', 'copy_row', 'lock_row', 'unlock_row', 'request_approval'];
 export const ACTION_LABELS: Record<ActionType, string> = {
   notify: 'Alert someone',
   request_update: 'Request an update',
@@ -86,6 +109,7 @@ export const ACTION_LABELS: Record<ActionType, string> = {
   copy_row: 'Copy the row',
   lock_row: 'Lock the row',
   unlock_row: 'Unlock the row',
+  request_approval: 'Request an approval',
 };
 
 export interface AutomationDefinition {
@@ -99,9 +123,11 @@ export const MAX_ACTIONS = 10;
 export const MAX_CONDITIONS = 20;
 export const MAX_RECIPIENTS = 50;
 export const DEFAULT_REQUEST_EXPIRY_DAYS = 14;
+/** Most rows listed in one scheduled digest email. */
+export const MAX_DIGEST_ROWS = 200;
 
 export type RunStatus = 'running' | 'success' | 'failed' | 'skipped';
-export type RunTrigger = 'row_added' | 'row_changed' | 'date_reached';
+export type RunTrigger = 'row_added' | 'row_changed' | 'date_reached' | 'scheduled' | 'approval_decided';
 
 export interface ActionResult {
   type: ActionType;
@@ -242,6 +268,14 @@ function parseAction(raw: unknown): AutomationAction {
     case 'lock_row':
     case 'unlock_row':
       return { type };
+    case 'request_approval':
+      return {
+        type,
+        recipients: parseRecipients(raw.recipients),
+        message: str(raw.message ?? '', 'Message', 2000),
+        statusColumnId: raw.statusColumnId ? str(raw.statusColumnId, 'Status column', 100) : '',
+        expiresInDays: Math.min(Math.max(Math.round(Number(raw.expiresInDays ?? DEFAULT_REQUEST_EXPIRY_DAYS)) || DEFAULT_REQUEST_EXPIRY_DAYS, 1), 60),
+      };
   }
 }
 
@@ -249,7 +283,19 @@ const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 function parseTrigger(raw: unknown): AutomationTrigger {
   if (!isObj(raw)) throw new DefinitionError('A trigger is required.');
-  const type = oneOf(raw.type, [...ROW_TRIGGER_TYPES, 'date_reached'] as const, 'Trigger type');
+  const type = oneOf(raw.type, [...ROW_TRIGGER_TYPES, 'date_reached', 'scheduled', 'approval_decided'] as const, 'Trigger type');
+  if (type === 'approval_decided') return { type, outcome: oneOf(raw.outcome ?? 'any', APPROVAL_TRIGGER_OUTCOMES, 'Approval outcome') };
+  if (type === 'scheduled') {
+    const frequency = oneOf(raw.frequency ?? 'daily', SCHEDULE_FREQUENCIES, 'Frequency');
+    const time = str(raw.time ?? '08:00', 'Time', 5);
+    if (!TIME_RE.test(time)) throw new DefinitionError('Time must be HH:MM (24-hour).');
+    const weekdays = [...new Set(list(raw.weekdays, 'Weekdays', 7).map((d) => Number(d)))].sort();
+    if (weekdays.some((d) => !Number.isInteger(d) || d < 0 || d > 6)) throw new DefinitionError('Weekdays must be numbers from 0 (Sunday) to 6 (Saturday).');
+    if (frequency === 'weekly' && weekdays.length === 0) throw new DefinitionError('Choose at least one day of the week.');
+    const dayOfMonth = Number(raw.dayOfMonth ?? 1);
+    if (!Number.isInteger(dayOfMonth) || dayOfMonth < 1 || dayOfMonth > 31) throw new DefinitionError('Day of the month must be between 1 and 31.');
+    return { type, frequency, weekdays: frequency === 'weekly' ? weekdays : [], dayOfMonth, time };
+  }
   if (type === 'date_reached') {
     const offsetDays = Number(raw.offsetDays ?? 0);
     if (!Number.isInteger(offsetDays) || Math.abs(offsetDays) > 3650) throw new DefinitionError('Date offset must be a whole number of days (within ±10 years).');
@@ -304,7 +350,7 @@ export function checkDefinition(def: AutomationDefinition, columns: Column[]): D
   if (t.type === 'date_reached') {
     const col = colRef(t.columnId, 'Trigger');
     if (col && col.type !== 'date' && col.type !== 'formula') errors.push(`Trigger: "${col.name}" is not a date column.`);
-  } else {
+  } else if (t.type === 'row_added' || t.type === 'row_changed' || t.type === 'row_added_or_changed') {
     checkConditions(t.when, 'Trigger', true);
   }
   checkConditions(def.conditions, 'Condition', false);
@@ -343,7 +389,7 @@ export function checkDefinition(def: AutomationDefinition, columns: Column[]): D
         if (targets.length === 0) gaps.push(`${what}: choose a column.`);
         for (const id of targets) {
           const col = colRef(id, what);
-          if (col?.type === 'formula') errors.push(`${what}: "${col.name}" is a formula column and cannot be edited.`);
+          if (col && isCalculatedType(col.type)) errors.push(`${what}: "${col.name}" is a formula or system column and cannot be edited.`);
           if (col && a.type === 'record' && col.type !== (a.what === 'date' ? 'date' : 'contact') && col.type !== 'text') {
             errors.push(`${what}: "${col.name}" cannot record a ${a.what}.`);
           }
@@ -354,6 +400,12 @@ export function checkDefinition(def: AutomationDefinition, columns: Column[]): D
       case 'copy_row':
         checkDestination(a.destination, what);
         break;
+      case 'request_approval': {
+        checkRecipients(a.recipients, what);
+        const col = a.statusColumnId ? colRef(a.statusColumnId, what) : null;
+        if (col && (isCalculatedType(col.type) || !['text', 'dropdown'].includes(col.type))) errors.push(`${what}: the status column must be a text or dropdown column that people can edit.`);
+        break;
+      }
       default:
         break;
     }
@@ -489,6 +541,33 @@ export function dateTriggerDue(date: unknown, offsetDays: number, time: string, 
 export function dateInZone(ms: number, timeZone: string): string {
   const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date(ms)).map((x) => [x.type, x.value]));
   return `${p.year}-${p.month}-${p.day}`;
+}
+
+/** Does the calendar date (YYYY-MM-DD) fall on one of the trigger's days? */
+function scheduledOnDate(t: ScheduledTrigger, date: string): boolean {
+  const m = DATE_ONLY.exec(date);
+  if (!m) return false;
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  if (t.frequency === 'daily') return true;
+  if (t.frequency === 'weekly') return t.weekdays.includes(new Date(Date.UTC(y, mo - 1, d)).getUTCDay());
+  const lastDay = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+  return d === Math.min(t.dayOfMonth, lastDay);
+}
+
+/**
+ * The most recent time the schedule was due at or before `nowMs` and no further back than `lookbackMs`, with a key
+ * that names that occurrence ("2026-03-02T08:00"). Null when none is due. Months shorter than the chosen day use their last day.
+ */
+export function lastScheduledOccurrence(t: ScheduledTrigger, nowMs: number, timeZone: string, lookbackMs: number): { at: number; key: string } | null {
+  let best: { at: number; key: string } | null = null;
+  for (let back = 0; back <= Math.ceil(lookbackMs / 86_400_000) + 1; back++) {
+    const date = dateInZone(nowMs - back * 86_400_000, timeZone);
+    if (!scheduledOnDate(t, date)) continue;
+    const at = dateTriggerDue(date, 0, t.time, timeZone);
+    if (at === null || at > nowMs || at <= nowMs - lookbackMs) continue;
+    if (!best || at > best.at) best = { at, key: `${date}T${t.time}` };
+  }
+  return best;
 }
 
 export function isValidTimeZone(tz: string): boolean {

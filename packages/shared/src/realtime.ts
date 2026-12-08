@@ -35,7 +35,7 @@ export interface PresenceEvent {
   users: PresenceUser[];
 }
 
-export type NotificationType = 'mention' | 'assignment' | 'update_request' | 'automation' | 'share';
+export type NotificationType = 'mention' | 'assignment' | 'update_request' | 'automation' | 'share' | 'proof' | 'approval';
 
 export interface NotificationTypeInfo {
   type: NotificationType;
@@ -50,6 +50,8 @@ export const NOTIFICATION_TYPES: NotificationTypeInfo[] = [
   { type: 'update_request', label: 'An update request I sent is completed', emailable: true },
   { type: 'automation', label: 'An automation notifies me', emailable: false },
   { type: 'share', label: 'A sheet or workspace is shared with me', emailable: false },
+  { type: 'proof', label: 'A proof I uploaded or requested is approved or sent back', emailable: true },
+  { type: 'approval', label: 'An approval I requested is approved or declined', emailable: true },
 ];
 
 export interface NotificationItem {

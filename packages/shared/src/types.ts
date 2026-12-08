@@ -8,7 +8,12 @@ export type ColumnType =
   | 'dropdown'
   | 'contact'
   | 'percent'
-  | 'formula';
+  | 'formula'
+  | 'autoNumber'
+  | 'createdBy'
+  | 'createdAt'
+  | 'modifiedBy'
+  | 'modifiedAt';
 
 export const COLUMN_TYPES: ColumnType[] = [
   'text',
@@ -19,7 +24,19 @@ export const COLUMN_TYPES: ColumnType[] = [
   'contact',
   'percent',
   'formula',
+  'autoNumber',
+  'createdBy',
+  'createdAt',
+  'modifiedBy',
+  'modifiedAt',
 ];
+
+export type SystemColumnType = 'autoNumber' | 'createdBy' | 'createdAt' | 'modifiedBy' | 'modifiedAt';
+/** Columns whose values come from the row itself (who/when/which number), never from a cell. They cannot be edited. */
+export const SYSTEM_COLUMN_TYPES: SystemColumnType[] = ['autoNumber', 'createdBy', 'createdAt', 'modifiedBy', 'modifiedAt'];
+export const isSystemType = (type: ColumnType): type is SystemColumnType => (SYSTEM_COLUMN_TYPES as ColumnType[]).includes(type);
+/** Formula and system columns are calculated, so no one can type into them. */
+export const isCalculatedType = (type: ColumnType): type is 'formula' | SystemColumnType => type === 'formula' || isSystemType(type);
 
 export type Role = 'viewer' | 'commenter' | 'editor' | 'admin' | 'owner';
 export type UserType = 'internal' | 'external';
@@ -38,6 +55,27 @@ export interface ColumnOptions {
   currency?: boolean;
   /** Show numbers without thousands separators (IDs, project numbers). */
   noSeparators?: boolean;
+  /** Dropdown or contact column that holds several values, stored as "A, B". */
+  multi?: boolean;
+  /** Auto-number format: value = start + the row's sequence number - 1, as prefix + zero-padded digits + suffix. */
+  autoNumber?: AutoNumberFormat;
+  /** Dropdown/contact columns: false lets people type values that are not in the list (default: restricted to the list). */
+  restrict?: boolean;
+  /** Contact columns: emails offered in the picker. With `restrict`, only these (and no one else) are accepted. */
+  contactChoices?: string[];
+  /** Only sheet admins and owners can change cells in a locked column. */
+  locked?: boolean;
+  /** Show values as symbols: a checkbox as a star or flag, a dropdown as traffic lights, priority arrows and so on. */
+  symbol?: string;
+}
+
+export interface AutoNumberFormat {
+  prefix?: string;
+  suffix?: string;
+  /** Zero-pad to this many digits (0 = no padding). */
+  digits?: number;
+  /** Number given to the sheet's first row (default 1). */
+  start?: number;
 }
 
 export interface Column {
@@ -114,7 +152,7 @@ export interface SummaryField {
   id: string;
   sheetId: string;
   name: string;
-  type: Exclude<ColumnType, 'formula'>;
+  type: Exclude<ColumnType, 'formula' | SystemColumnType>;
   options: ColumnOptions;
   value: CellRaw;
   position: number;
@@ -131,6 +169,8 @@ export interface SheetPayload {
   cfRules: CfRule[];
   /** Static per-cell formats keyed by row id then column id. */
   cellFormats: CellFormats;
+  /** Hyperlinks on cells, keyed by row id then column id. */
+  cellLinks: import('./links.js').CellLinks;
 }
 
 export interface Share {
@@ -151,7 +191,10 @@ export interface Workspace {
   id: string;
   name: string;
   role: Role | null;
-  sheets: { id: string; name: string; role: Role; updatedAt: string }[];
+  isTemplate?: boolean;
+  /** Folders the person can see, nested by parentId. */
+  folders?: import('./folders.js').FolderNode[];
+  sheets: { id: string; name: string; role: Role; updatedAt: string; isTemplate?: boolean; folderId?: string | null }[];
 }
 
 export interface AuditEntry {

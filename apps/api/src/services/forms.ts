@@ -215,7 +215,7 @@ export function validateSubmission(form: FormDraft, payload: Record<string, unkn
         continue;
       }
       if (!validFormValue(e, value)) throw badRequest('Invalid value for “' + e.label + '”.');
-      const raw = Array.isArray(value) ? value.join(e.kind === 'multi-contact' ? ', ' : '\n') : value;
+      const raw = Array.isArray(value) ? value.join(e.kind === 'multi-contact' || columnMap.get(e.columnId)?.options.multi ? ', ' : '\n') : value;
       // Intake cannot install a cell formula or smuggle invalid JSON text into Postgres.
       if (typeof raw === 'string' && (raw.startsWith('=') || raw.includes('\0'))) throw badRequest('A response contains unsupported text.');
       cells[e.columnId] = raw;
