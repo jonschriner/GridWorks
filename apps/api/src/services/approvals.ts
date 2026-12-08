@@ -226,6 +226,11 @@ async function approverRow(q: Queryable, approverId: string): Promise<{ approver
   return { approver, approval };
 }
 
+/** Records that the approver opened the request. Only the first open is kept. */
+export async function markViewed(db: Db, approverId: string): Promise<void> {
+  await db.query('UPDATE approval_approvers SET viewed_at = COALESCE(viewed_at, $2) WHERE id = $1', [approverId, new Date().toISOString()]);
+}
+
 export async function publicView(db: Db, approverId: string): Promise<PublicApprovalView> {
   const { approver, approval } = await approverRow(db, approverId);
   const sheet = await getSheetRecord(db, approval.sheet_id as string);
@@ -271,6 +276,7 @@ export async function decide(deps: ApprovalDeps, approverId: string, decision: A
     if (status === 'cancelled') throw gone('This approval request was cancelled or replaced by a newer one.');
     if (status !== 'pending') throw badRequest('This request has already been settled.');
     if (approver.status !== 'pending') throw badRequest('You have already answered this request.');
+    if (!approver.viewed_at) throw badRequest('Open the request and review it before answering.');
     const all = await q.query<Row>('SELECT id, email, status, step FROM approval_approvers WHERE approval_id = $1', [approval.id]);
     if (!isActiveStep(approval.approval_order as ApprovalOrder, Number(approver.step), all.map((a) => ({ status: a.status, step: a.step })))) throw conflict('It is not your turn yet: the earlier approvers must approve first.');
     const now = new Date().toISOString();
@@ -350,15 +356,27 @@ export async function listInbox(db: Db, user: AuthUser): Promise<InboxApproval[]
   });
 }
 
+/** The signed-in approver's row for a request, if they can open the sheet. Throws otherwise. */
+async function inAppApprover(db: Db, approvalId: string, user: AuthUser): Promise<string> {
+  const approver = (await db.query<Row>('SELECT id FROM approval_approvers WHERE approval_id = $1 AND email = $2', [approvalId, user.email.toLowerCase()]))[0];
+  if (!approver) throw notFound('You are not one of the approvers for this request.');
+  const sheet = (await db.query<Row>('SELECT s.id, s.workspace_id FROM approvals a JOIN sheets s ON s.id = a.sheet_id WHERE a.id = $1', [approvalId]))[0];
+  if (!sheet) throw notFound('Approval not found.');
+  const access = await effectiveAccess(db, user, { workspaceId: sheet.workspace_id as string, sheetId: sheet.id as string });
+  if (!can(access.role, access.userType, 'view')) throw forbidden('You can no longer open this sheet. Use the emailed link to answer.');
+  return approver.id as string;
+}
+
+/** Opens the request in the app. Answering is only allowed after this. */
+export async function viewInApp(db: Db, approvalId: string, user: AuthUser): Promise<PublicApprovalView> {
+  const approverId = await inAppApprover(db, approvalId, user);
+  await markViewed(db, approverId);
+  return publicView(db, approverId);
+}
+
 /** Answer from inside the app, as the signed-in person named on the request. Needs the same sheet view as the inbox; otherwise use the emailed link. */
 export async function decideInApp(deps: ApprovalDeps, approvalId: string, user: AuthUser, decision: ApprovalDecision, comment: string | null): Promise<DecisionResult> {
-  const approver = (await deps.db.query<Row>('SELECT id FROM approval_approvers WHERE approval_id = $1 AND email = $2', [approvalId, user.email.toLowerCase()]))[0];
-  if (!approver) throw notFound('You are not one of the approvers for this request.');
-  const sheet = (await deps.db.query<Row>('SELECT s.id, s.workspace_id FROM approvals a JOIN sheets s ON s.id = a.sheet_id WHERE a.id = $1', [approvalId]))[0];
-  if (!sheet) throw notFound('Approval not found.');
-  const access = await effectiveAccess(deps.db, user, { workspaceId: sheet.workspace_id as string, sheetId: sheet.id as string });
-  if (!can(access.role, access.userType, 'view')) throw forbidden('You can no longer open this sheet. Use the emailed link to answer.');
-  return decide(deps, approver.id as string, decision, comment);
+  return decide(deps, await inAppApprover(deps.db, approvalId, user), decision, comment);
 }
 
 export interface ReminderResult {

@@ -79,6 +79,7 @@ function AuthedApp({ path }: { path: string }) {
 
   const reportM = /^\/reports\/([^/]+)(\/edit)?\/?$/.exec(path);
   const dashM = /^\/dashboards\/([^/]+)\/?$/.exec(path);
+  const inAppApproval = /^\/approvals\/([^/]+)\/?$/.exec(path)?.[1];
 
   return (
     <div className="app">
@@ -136,6 +137,8 @@ function AuthedApp({ path }: { path: string }) {
           </div>
         ) : !me ? (
           <div className="loading">Signing in…</div>
+        ) : inAppApproval ? (
+          <ApprovalPage key={inAppApproval} approvalId={decodeURIComponent(inAppApproval)} />
         ) : /^\/admin(\/|$)/.test(path) ? (
           <AdminPage me={me} path={path} />
         ) : sheetId ? (

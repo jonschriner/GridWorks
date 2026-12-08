@@ -3,7 +3,7 @@ import { APPROVAL_DECISIONS, APPROVAL_ORDERS, DEFAULT_APPROVAL_DAYS, MAX_APPROVA
 import type { AppContext } from '../context.js';
 import { badRequest, gone, notFound } from '../errors.js';
 import { requireSheet } from '../services/access.js';
-import { cancelApproval, createApproval, decide, decideInApp, listApprovals, listInbox, publicView, type DecisionResult } from '../services/approvals.js';
+import { cancelApproval, createApproval, decide, decideInApp, listApprovals, listInbox, markViewed, publicView, viewInApp, type DecisionResult } from '../services/approvals.js';
 import { loadColumns, loadRows } from '../services/sheetData.js';
 import { verifyToken } from '../services/tokens.js';
 import { body, currentUser, params } from './util.js';
@@ -74,7 +74,9 @@ export function approvalRoutes(app: FastifyInstance, ctx: AppContext) {
 
   app.get('/api/public/approvals/:token', async (req, reply): Promise<PublicApprovalView> => {
     reply.header('cache-control', 'no-store');
-    return publicView(db, approverOf(params<{ token: string }>(req).token));
+    const approverId = approverOf(params<{ token: string }>(req).token);
+    await markViewed(db, approverId);
+    return publicView(db, approverId);
   });
 
   app.post('/api/public/approvals/:token/decision', async (req, reply): Promise<PublicApprovalView> => {
@@ -91,6 +93,11 @@ export function approvalRoutes(app: FastifyInstance, ctx: AppContext) {
   /* ------------------------- the in-app inbox (signed in) ------------------------- */
 
   app.get('/api/approvals/inbox', async (req): Promise<InboxApproval[]> => listInbox(db, currentUser(req)));
+
+  app.get('/api/approvals/:approvalId/review', async (req, reply): Promise<PublicApprovalView> => {
+    reply.header('cache-control', 'no-store');
+    return viewInApp(db, params<{ approvalId: string }>(req).approvalId, currentUser(req));
+  });
 
   app.post('/api/approvals/:approvalId/decision', async (req, reply): Promise<PublicApprovalView> => {
     reply.header('cache-control', 'no-store');

@@ -12,22 +12,27 @@ const STATUS_TEXT: Record<PublicApprovalView['status'], string> = {
   cancelled: 'This request was cancelled or replaced',
 };
 
-/** Public page for emailed approval links. No sign-in: the signed token is the credential. */
-export function ApprovalPage({ token }: { token: string }) {
+type ApprovalRef = { token: string } | { approvalId: string };
+
+/** Approval page for emailed links (no sign-in; the signed token is the credential) and for the in-app inbox (signed in). The approver must open it before answering. */
+export function ApprovalPage(ref: ApprovalRef) {
   const [view, setView] = useState<PublicApprovalView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [comment, setComment] = useState('');
   const [busy, setBusy] = useState(false);
+  const key = 'token' in ref ? `t:${ref.token}` : `a:${ref.approvalId}`;
 
   useEffect(() => {
-    api.publicApproval(token).then(setView, (e) => setError((e as Error).message));
-  }, [token]);
+    const load = 'token' in ref ? api.publicApproval(ref.token) : api.reviewApproval(ref.approvalId);
+    load.then(setView, (e) => setError((e as Error).message));
+  }, [key]);
 
   const decide = async (decision: ApprovalDecision) => {
     setBusy(true);
     setError(null);
     try {
-      setView(await api.decidePublicApproval(token, decision, comment.trim() || undefined));
+      const next = 'token' in ref ? await api.decidePublicApproval(ref.token, decision, comment.trim() || undefined) : await api.decideApproval(ref.approvalId, decision, comment.trim() || undefined);
+      setView(next);
     } catch (e) {
       setError((e as Error).message);
     } finally {

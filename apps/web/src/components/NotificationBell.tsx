@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ApprovalDecision, InboxApproval, NotificationItem, NotificationPreference } from '@gridworks/shared';
+import type { InboxApproval, NotificationItem, NotificationPreference } from '@gridworks/shared';
 import { api } from '../api';
 import { startSse } from '../realtime/useSheetRealtime';
 import { navigate } from '../router';
@@ -41,14 +41,9 @@ export function NotificationBell({ user }: { user: string }) {
     refreshInbox();
   }, [refreshInbox]);
 
-  const decide = async (a: InboxApproval, decision: ApprovalDecision) => {
-    setInbox((l) => l.filter((x) => x.approvalId !== a.approvalId));
-    try {
-      await api.decideApproval(a.approvalId, decision);
-    } catch (e) {
-      setError((e as Error).message);
-      refreshInbox();
-    }
+  const review = (a: InboxApproval) => {
+    setOpen(false);
+    navigate(`/approvals/${a.approvalId}`);
   };
 
   useEffect(() => {
@@ -177,10 +172,9 @@ export function NotificationBell({ user }: { user: string }) {
                         </span>
                         {a.canOpenSheet && (
                           <span className="notif-actions">
-                            <button className="primary" onClick={() => decide(a, 'approved')}>
-                              Approve
+                            <button className="primary" onClick={() => review(a)}>
+                              Review
                             </button>
-                            <button onClick={() => decide(a, 'declined')}>Decline</button>
                           </span>
                         )}
                       </li>

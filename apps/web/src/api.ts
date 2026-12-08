@@ -436,6 +436,7 @@ export const api = {
   cancelApproval: (id: string, approvalId: string) => request<ApprovalInfo>('POST', `${s(id)}/approvals/${approvalId}/cancel`),
   approvalInbox: () => request<InboxApproval[]>('GET', '/api/approvals/inbox'),
   decideApproval: (approvalId: string, decision: ApprovalDecision, comment?: string) => request<PublicApprovalView>('POST', `/api/approvals/${approvalId}/decision`, { decision, comment }),
+  reviewApproval: (approvalId: string) => request<PublicApprovalView>('GET', `/api/approvals/${approvalId}/review`),
   publicApproval: (token: string) => request<PublicApprovalView>('GET', `/api/public/approvals/${encodeURIComponent(token)}`, undefined, { auth: false }),
   decidePublicApproval: (token: string, decision: ApprovalDecision, comment?: string) =>
     request<PublicApprovalView>('POST', `/api/public/approvals/${encodeURIComponent(token)}/decision`, { decision, comment }, { auth: false }),

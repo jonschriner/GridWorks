@@ -37,7 +37,16 @@ describe('Approval requests and scheduled automations', () => {
     return /\/approve\/([^\s]+)/.exec(mail.text)![1];
   };
   const view = (token: string) => env.app.inject({ method: 'GET', url: `/api/public/approvals/${token}` });
-  const answer = (token: string, decision: string, comment?: string) => env.app.inject({ method: 'POST', url: `/api/public/approvals/${token}/decision`, payload: { decision, comment } });
+  // Answering from the emailed link follows opening the page, as the web app does.
+  const answer = async (token: string, decision: string, comment?: string) => {
+    await view(token);
+    return env.app.inject({ method: 'POST', url: `/api/public/approvals/${token}/decision`, payload: { decision, comment } });
+  };
+  const reviewInApp = (as: string, approvalId: string) => env.as(as).get(`/api/approvals/${approvalId}/review`);
+  const decideInAppAs = async (as: string, approvalId: string, decision: string, comment?: string) => {
+    await reviewInApp(as, approvalId);
+    return env.as(as).post(`/api/approvals/${approvalId}/decision`, { decision, comment });
+  };
   const approvals = async (rowId: string) => (await env.as(SAM).get(`${sheetUrl()}/rows/${rowId}/approvals`)).json<ApprovalInfo[]>();
   const engineAt = (iso: string) => {
     const clock = { now: Date.parse(iso) };
@@ -200,13 +209,13 @@ describe('Approval requests and scheduled automations', () => {
       assert.equal(seq.approvers.find((x) => x.email === ALEX)?.step, 1);
       assert.ok(!env.emails.sent.slice(before).some((m) => m.to === ALEX), 'the second step is not mailed yet');
 
-      const early = await env.as(ALEX).post(`/api/approvals/${seq.id}/decision`, { decision: 'approved' });
+      const early = await decideInAppAs(ALEX, seq.id, 'approved');
       assert.equal(early.statusCode, 409, 'not their turn');
       assert.match(early.json().error, /not your turn/);
 
       assert.equal((await answer(linkFor(BOSS), 'approved')).statusCode, 200);
       assert.equal((await view(linkFor(ALEX))).json<PublicApprovalView>().myTurn, true, 'the second step is now mailed and active');
-      const done = await env.as(ALEX).post(`/api/approvals/${seq.id}/decision`, { decision: 'approved', comment: 'ok' });
+      const done = await decideInAppAs(ALEX, seq.id, 'approved', 'ok');
       assert.equal(done.statusCode, 200, done.body);
       assert.equal(done.json<PublicApprovalView>().status, 'approved');
       assert.equal((await valuesOf(row))[c.approval], 'Approved');
@@ -222,12 +231,24 @@ describe('Approval requests and scheduled automations', () => {
       assert.ok(!(await env.as(SAM).get('/api/approvals/inbox')).json<InboxApproval[]>().some((x) => x.approvalId === a.id), 'not for the requester');
       assert.equal((await env.as(null).get('/api/approvals/inbox')).statusCode, 401);
 
-      const r = await env.as(ALEX).post(`/api/approvals/${a.id}/decision`, { decision: 'declined', comment: 'no' });
+      const r = await decideInAppAs(ALEX, a.id, 'declined', 'no');
       assert.equal(r.statusCode, 200, r.body);
       assert.equal(r.json<PublicApprovalView>().status, 'declined');
       assert.equal((await valuesOf(row))[c.approval], 'Declined');
       assert.ok(!(await env.as(ALEX).get('/api/approvals/inbox')).json<InboxApproval[]>().some((x) => x.approvalId === a.id), 'no longer waiting');
-      assert.equal((await env.as(ALEX).post(`/api/approvals/${a.id}/decision`, { decision: 'approved' })).statusCode, 400, 'already settled');
+      assert.equal((await decideInAppAs(ALEX, a.id, 'approved')).statusCode, 400, 'already settled');
+    });
+
+    it('refuses an answer until the approver has opened the request, from the app or the emailed link', async () => {
+      const row = await addRow({ [c.issue]: 'Blind' });
+      const a = (await request(row, { recipients: [ALEX] })).json<ApprovalInfo>();
+      const blindApp = await env.as(ALEX).post(`/api/approvals/${a.id}/decision`, { decision: 'approved' });
+      assert.equal(blindApp.statusCode, 400, blindApp.body);
+      assert.match(blindApp.json().error, /Open the request/);
+      const blindLink = await env.app.inject({ method: 'POST', url: `/api/public/approvals/${linkFor(ALEX)}/decision`, payload: { decision: 'approved' } });
+      assert.equal(blindLink.statusCode, 400, blindLink.body);
+      assert.equal((await reviewInApp(ALEX, a.id)).statusCode, 200);
+      assert.equal((await env.as(ALEX).post(`/api/approvals/${a.id}/decision`, { decision: 'approved' })).statusCode, 200, 'answers once opened');
     });
 
     it('withholds the sheet, row and message from an approver who cannot open the sheet, and refuses in-app answers', async () => {
@@ -241,7 +262,7 @@ describe('Approval requests and scheduled automations', () => {
       assert.equal(hidden.rowId, null);
       assert.equal(hidden.rowLabel, null);
       assert.equal(hidden.message, null);
-      assert.equal((await env.as(BOSS).post(`/api/approvals/${a.id}/decision`, { decision: 'approved' })).statusCode, 403, 'no in-app answer without sheet access');
+      assert.equal((await decideInAppAs(BOSS, a.id, 'approved')).statusCode, 403, 'no in-app answer without sheet access');
       assert.equal((await answer(linkFor(BOSS), 'approved')).statusCode, 200, 'the emailed link still works');
     });
 
