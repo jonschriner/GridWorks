@@ -149,10 +149,12 @@ describe('API proofing', () => {
   });
 
   it('decisions drive the status: approval, then changes requested, then a new version resets it', async () => {
+    await env.as(null).get(`/api/public/proofs/${token}`);
     const approve = await env.as(null).post(`/api/public/proofs/${token}/decision`, { decision: 'approved' });
     assert.equal(approve.statusCode, 200, approve.body);
     assert.equal(approve.json().status, 'approved');
     assert.equal((await env.as(null).post(`/api/public/proofs/${token}/decision`, { decision: 'maybe' })).statusCode, 400);
+    await env.as(SAM).get(`${base}/proofs/${proof.id}`);
     const sendBack = await env.as(SAM).post(`${base}/proofs/${proof.id}/decision`, { decision: 'changes_requested' });
     assert.equal(sendBack.json().status, 'changes_requested');
     const v2 = await env.as(SAM).post(`${base}/proofs/${proof.id}/versions?fileName=Plan%20Rev%20B.pdf`, pdf('b'), OCTET);
@@ -163,9 +165,26 @@ describe('API proofing', () => {
     assert.equal(d.status, 'open', 'decisions belong to a version; the reviewer is waiting again');
     assert.equal(d.reviewers[0].decision, null);
     assert.equal(d.decisions.length, 2, 'earlier decisions are kept');
+    await env.as(null).get(`/api/public/proofs/${token}`);
     const again = await env.as(null).post(`/api/public/proofs/${token}/decision`, { decision: 'approved' });
     assert.equal(again.json().status, 'approved');
     assert.equal((await env.as(JON).get(`${base}/proofs/${proof.id}`)).json<ProofDetail>().status, 'approved');
+  });
+
+  it('refuses a decision until the reviewer has opened the current version, in the app and by link', async () => {
+    const v3 = await env.as(SAM).post(`${base}/proofs/${proof.id}/versions?fileName=Plan%20Rev%20C.pdf`, pdf('c'), OCTET);
+    assert.equal(v3.statusCode, 201, v3.body);
+    const r = await env.as(SAM).post(`${base}/proofs/${proof.id}/reviewers`, { email: 'second@client.example' });
+    const second = tokenFrom(r.json().link);
+    const blind = await env.as(null).post(`/api/public/proofs/${second}/decision`, { decision: 'approved' });
+    assert.equal(blind.statusCode, 400, blind.body);
+    assert.match(blind.json().message ?? blind.body, /Open the proof and review it/);
+    await env.as(null).get(`/api/public/proofs/${second}`);
+    assert.equal((await env.as(null).post(`/api/public/proofs/${second}/decision`, { decision: 'approved' })).statusCode, 200);
+    const inAppBlind = await env.as(JON).post(`${base}/proofs/${proof.id}/decision`, { decision: 'approved' });
+    assert.equal(inAppBlind.statusCode, 400, 'an in-app answer also needs the proof opened first');
+    await env.as(JON).get(`${base}/proofs/${proof.id}`);
+    assert.equal((await env.as(JON).post(`${base}/proofs/${proof.id}/decision`, { decision: 'approved' })).statusCode, 200);
   });
 
   it('notifies the uploader when someone decides', async () => {
@@ -189,7 +208,7 @@ describe('API proofing', () => {
   it('deleting a proof or its row removes the stored files', async () => {
     const files = async () => (await env.ctx.db.query<{ storage_key: string }>('SELECT storage_key FROM proof_versions')).map((r) => r.storage_key);
     const before = await files();
-    assert.equal(before.length, 3);
+    assert.equal(before.length, 4);
     const keyOfDeleted = before.find((k) => k.includes(proof.id))!;
     assert.equal((await env.as(SAM).del(`${base}/proofs/${proof.id}`)).statusCode, 204);
     assert.equal((await files()).length, 1, 'versions cascade with the proof');

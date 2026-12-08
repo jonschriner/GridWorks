@@ -138,6 +138,25 @@ export async function listProofs(q: Queryable, sheetId: string, rowId: string): 
   return out;
 }
 
+/** Records that this person opened the latest version. Only the first open is kept. */
+export async function markLatestViewed(q: Queryable, proofId: string, email: string): Promise<void> {
+  await q.query(
+    `INSERT INTO proof_views (version_id, email, viewed_at)
+     SELECT id, $2, $3 FROM proof_versions WHERE proof_id = $1 ORDER BY version DESC LIMIT 1
+     ON CONFLICT (version_id, email) DO NOTHING`,
+    [proofId, email, new Date().toISOString()],
+  );
+}
+
+export async function hasViewedLatest(q: Queryable, proofId: string, email: string): Promise<boolean> {
+  const r = await q.query<{ n: number }>(
+    `SELECT COUNT(*) AS n FROM proof_views pv JOIN proof_versions v ON v.id = pv.version_id
+     WHERE v.proof_id = $1 AND pv.email = $2 AND v.version = (SELECT MAX(version) FROM proof_versions WHERE proof_id = $1)`,
+    [proofId, email],
+  );
+  return num(r[0]?.n) > 0;
+}
+
 /** Recompute the stored status from the latest version's decisions and the review requests still waiting. */
 export async function refreshProofStatus(q: Queryable, proofId: string): Promise<ProofStatus> {
   const latest = (await q.query<{ id: string }>('SELECT id FROM proof_versions WHERE proof_id = $1 ORDER BY version DESC LIMIT 1', [proofId]))[0];

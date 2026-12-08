@@ -19,7 +19,7 @@ import { iso, num, type Queryable } from '../db/index.js';
 import { badRequest, forbidden, gone, notFound } from '../errors.js';
 import { getSheetRecord, requireSheet } from '../services/access.js';
 import { writeAudit } from '../services/audit.js';
-import { listProofs, loadDecisions, loadMarkups, loadProofDetail, loadVersions, mapMarkup, refreshProofStatus } from '../services/proofs.js';
+import { hasViewedLatest, listProofs, loadDecisions, loadMarkups, loadProofDetail, loadVersions, mapMarkup, markLatestViewed, refreshProofStatus } from '../services/proofs.js';
 import { signToken, verifyToken } from '../services/tokens.js';
 import { addDays, body, currentUser, nowIso, params, query, requireString } from './util.js';
 
@@ -99,6 +99,7 @@ export function proofRoutes(app: FastifyInstance, ctx: AppContext) {
   /** Record (or change) one person's decision on the latest version, then refresh the proof status. */
   async function decide(proof: Row, email: string, decision: unknown, via: 'app' | 'proof') {
     if (!PROOF_DECISIONS.includes(decision as ProofDecision)) throw badRequest(`decision must be one of: ${PROOF_DECISIONS.join(', ')}.`);
+    if (!(await hasViewedLatest(db, proof.id as string, email))) throw badRequest('Open the proof and review it before answering.');
     const v = await latestVersion(db, proof.id as string);
     await db.query(
       `INSERT INTO proof_decisions (id, proof_id, version_id, email, decision, created_at) VALUES ($1, $2, $3, $4, $5, $6)
@@ -170,6 +171,7 @@ export function proofRoutes(app: FastifyInstance, ctx: AppContext) {
     await requireSheet(db, user, sheetId, 'view');
     const detail = await loadProofDetail(db, sheetId, proofId);
     if (!detail) throw notFound('Proof not found');
+    await markLatestViewed(db, proofId, user.email);
     return detail;
   });
 
@@ -323,6 +325,7 @@ export function proofRoutes(app: FastifyInstance, ctx: AppContext) {
     const { reviewer, proof, email } = await resolve(params<{ token: string }>(req).token);
     const sheet = (await db.query<{ name: string }>('SELECT name FROM sheets WHERE id = $1', [proof.sheet_id]))[0];
     const proofId = proof.id as string;
+    await markLatestViewed(db, proofId, email);
     // Other people's email addresses never leave the server on a reviewer link.
     const mask = (e: string) => (e === email ? e : '');
     return {
