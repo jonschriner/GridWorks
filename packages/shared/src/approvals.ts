@@ -79,13 +79,17 @@ export interface PublicApprovalView {
   total: number;
 }
 
-/** A request waiting on the signed-in person, for the in-app inbox. */
+/**
+ * A request waiting on the signed-in person, for the in-app inbox. When `canOpenSheet` is false the
+ * sheet, row and message are withheld (null); answer through the emailed link instead.
+ */
 export interface InboxApproval {
   approvalId: string;
-  sheetId: string;
-  sheetName: string;
-  rowId: string;
-  rowLabel: string;
+  canOpenSheet: boolean;
+  sheetId: string | null;
+  sheetName: string | null;
+  rowId: string | null;
+  rowLabel: string | null;
   requestedBy: string;
   message: string | null;
   createdAt: string;

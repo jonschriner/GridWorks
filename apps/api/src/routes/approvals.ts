@@ -90,7 +90,7 @@ export function approvalRoutes(app: FastifyInstance, ctx: AppContext) {
 
   /* ------------------------- the in-app inbox (signed in) ------------------------- */
 
-  app.get('/api/approvals/inbox', async (req): Promise<InboxApproval[]> => listInbox(db, currentUser(req).email));
+  app.get('/api/approvals/inbox', async (req): Promise<InboxApproval[]> => listInbox(db, currentUser(req)));
 
   app.post('/api/approvals/:approvalId/decision', async (req, reply): Promise<PublicApprovalView> => {
     reply.header('cache-control', 'no-store');
@@ -99,7 +99,7 @@ export function approvalRoutes(app: FastifyInstance, ctx: AppContext) {
     const b = body<{ decision: ApprovalDecision; comment?: string }>(req);
     if (!APPROVAL_DECISIONS.includes(b.decision as ApprovalDecision)) throw badRequest(`decision must be one of: ${APPROVAL_DECISIONS.join(', ')}.`);
     if (b.comment !== undefined && (typeof b.comment !== 'string' || b.comment.length > MAX_APPROVAL_COMMENT)) throw badRequest(`comment must be text of at most ${MAX_APPROVAL_COMMENT} characters.`);
-    const r = await decideInApp(deps(), approvalId, user.email, b.decision as ApprovalDecision, b.comment?.trim() || null);
+    const r = await decideInApp(deps(), approvalId, user, b.decision as ApprovalDecision, b.comment?.trim() || null);
     await dispatchDecision(r);
     return r.view;
   });

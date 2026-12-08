@@ -162,20 +162,27 @@ export function NotificationBell({ user }: { user: string }) {
                     {inbox.map((a) => (
                       <li key={a.approvalId} className="notif-approval">
                         <span className="notif-text">
-                          <span className="notif-title">
-                            {a.rowLabel} in “{a.sheetName}”
-                          </span>
+                          {a.canOpenSheet ? (
+                            <span className="notif-title">
+                              {a.rowLabel} in “{a.sheetName}”
+                            </span>
+                          ) : (
+                            <span className="notif-title">Approval requested for a sheet you can’t open</span>
+                          )}
                           {a.message && <span className="notif-body">{a.message}</span>}
                           <span className="notif-time">
                             from {a.requestedBy} · {relTime(a.createdAt)}
                           </span>
+                          {!a.canOpenSheet && <span className="notif-body">Answer from the emailed link.</span>}
                         </span>
-                        <span className="notif-actions">
-                          <button className="primary" onClick={() => decide(a, 'approved')}>
-                            Approve
-                          </button>
-                          <button onClick={() => decide(a, 'declined')}>Decline</button>
-                        </span>
+                        {a.canOpenSheet && (
+                          <span className="notif-actions">
+                            <button className="primary" onClick={() => decide(a, 'approved')}>
+                              Approve
+                            </button>
+                            <button onClick={() => decide(a, 'declined')}>Decline</button>
+                          </span>
+                        )}
                       </li>
                     ))}
                   </ul>

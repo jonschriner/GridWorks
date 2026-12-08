@@ -187,6 +187,11 @@ describe('Approval requests and scheduled automations', () => {
     const reminderCount = async (approvalId: string, email: string) =>
       (await env.ctx.db.query<{ reminder_count: number }>('SELECT reminder_count FROM approval_approvers WHERE approval_id = $1 AND email = $2', [approvalId, email]))[0].reminder_count;
 
+    before(async () => {
+      const shared = await env.as(JON).post(`${sheetUrl()}/shares`, { email: ALEX, role: 'viewer' });
+      assert.ok(shared.statusCode < 300, shared.body);
+    });
+
     it('a sequence mails the next person only after the earlier step approves, and enforces the order', async () => {
       const row = await addRow({ [c.issue]: 'Sequenced' });
       const before = env.emails.sent.length;
@@ -223,6 +228,21 @@ describe('Approval requests and scheduled automations', () => {
       assert.equal((await valuesOf(row))[c.approval], 'Declined');
       assert.ok(!(await env.as(ALEX).get('/api/approvals/inbox')).json<InboxApproval[]>().some((x) => x.approvalId === a.id), 'no longer waiting');
       assert.equal((await env.as(ALEX).post(`/api/approvals/${a.id}/decision`, { decision: 'approved' })).statusCode, 400, 'already settled');
+    });
+
+    it('withholds the sheet, row and message from an approver who cannot open the sheet, and refuses in-app answers', async () => {
+      const row = await addRow({ [c.issue]: 'Secret row' });
+      const a = (await request(row, { recipients: [BOSS], message: 'Please review the secret' })).json<ApprovalInfo>();
+      const hidden = (await env.as(BOSS).get('/api/approvals/inbox')).json<InboxApproval[]>().find((x) => x.approvalId === a.id);
+      assert.ok(hidden, 'still listed so they know it is waiting');
+      assert.equal(hidden.canOpenSheet, false);
+      assert.equal(hidden.sheetId, null);
+      assert.equal(hidden.sheetName, null);
+      assert.equal(hidden.rowId, null);
+      assert.equal(hidden.rowLabel, null);
+      assert.equal(hidden.message, null);
+      assert.equal((await env.as(BOSS).post(`/api/approvals/${a.id}/decision`, { decision: 'approved' })).statusCode, 403, 'no in-app answer without sheet access');
+      assert.equal((await answer(linkFor(BOSS), 'approved')).statusCode, 200, 'the emailed link still works');
     });
 
     it('reminders repeat every few days, stop after three, and escalate to the requester once', async () => {

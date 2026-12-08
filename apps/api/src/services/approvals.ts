@@ -6,6 +6,7 @@ import {
   MAX_APPROVAL_REMINDERS,
   MAX_APPROVERS,
   displayValue,
+  can,
   isCalculatedType,
   type ApprovalDecision,
   type ApprovalInfo,
@@ -17,12 +18,12 @@ import {
   type InboxApproval,
   type PublicApprovalView,
 } from '@gridworks/shared';
-import { EMAIL_RE } from '../auth/index.js';
+import { EMAIL_RE, type AuthUser } from '../auth/index.js';
 import type { Config } from '../config.js';
 import { iso, isoOrNull, type Db, type Queryable } from '../db/index.js';
 import type { EmailSender } from '../email/index.js';
-import { badRequest, conflict, gone, notFound } from '../errors.js';
-import { getSheetRecord, type SheetRecord } from './access.js';
+import { badRequest, conflict, forbidden, gone, notFound } from '../errors.js';
+import { effectiveAccess, getSheetRecord, type SheetRecord } from './access.js';
 import { writeAudit } from './audit.js';
 import { updateCells } from './cells.js';
 import type { NotificationService } from './notifications.js';
@@ -300,10 +301,13 @@ export async function decide(deps: ApprovalDeps, approverId: string, decision: A
   return { view: await publicView(db, approverId), resolved, events };
 }
 
-/** Requests waiting on this person's answer right now, for the in-app inbox. */
-export async function listInbox(db: Db, email: string): Promise<InboxApproval[]> {
+/**
+ * Requests waiting on this person's answer right now, for the in-app inbox. Sheet, row and message
+ * are only included when the person can currently view the sheet; access is re-checked on every call.
+ */
+export async function listInbox(db: Db, user: AuthUser): Promise<InboxApproval[]> {
   const rows = await db.query<Row>(
-    `SELECT a.id, a.sheet_id, a.row_id, a.message, a.requested_by, a.created_at, a.expires_at, a.approval_order, s.name AS sheet_name
+    `SELECT a.id, a.sheet_id, a.row_id, a.message, a.requested_by, a.created_at, a.expires_at, a.approval_order, s.name AS sheet_name, s.workspace_id
        FROM approval_approvers ap
        JOIN approvals a ON a.id = ap.approval_id
        JOIN sheets s ON s.id = a.sheet_id
@@ -311,33 +315,49 @@ export async function listInbox(db: Db, email: string): Promise<InboxApproval[]>
       WHERE ${LIVE_SHEET} AND ap.email = $1 AND ap.status = 'pending' AND a.status = 'pending' AND a.expires_at > $2
         AND (a.approval_order = 'parallel' OR ap.step = (SELECT MIN(x.step) FROM approval_approvers x WHERE x.approval_id = a.id AND x.status = 'pending'))
       ORDER BY a.created_at DESC LIMIT 100`,
-    [email.toLowerCase(), new Date().toISOString()],
+    [user.email.toLowerCase(), new Date().toISOString()],
   );
+  const viewable = new Map<string, boolean>();
   const labels = new Map<string, string>();
-  for (const sheetId of new Set(rows.map((r) => r.sheet_id as string))) {
+  for (const r of rows) {
+    const sheetId = r.sheet_id as string;
+    if (viewable.has(sheetId)) continue;
+    const access = await effectiveAccess(db, user, { workspaceId: r.workspace_id as string, sheetId });
+    const ok = can(access.role, access.userType, 'view');
+    viewable.set(sheetId, ok);
+    if (!ok) continue;
     const columns = await loadColumns(db, sheetId);
     const primary = columns.find((c) => c.isPrimary);
     if (!primary) continue;
     for (const row of await loadRows(db, sheetId, columns)) labels.set(`${sheetId}/${row.id}`, displayValue(row.values[primary.id]));
   }
-  return rows.map((r) => ({
-    approvalId: r.id as string,
-    sheetId: r.sheet_id as string,
-    sheetName: r.sheet_name as string,
-    rowId: r.row_id as string,
-    rowLabel: labels.get(`${r.sheet_id}/${r.row_id}`) ?? '',
-    requestedBy: r.requested_by as string,
-    message: (r.message as string | null) ?? null,
-    createdAt: iso(r.created_at),
-    expiresAt: iso(r.expires_at),
-    order: (r.approval_order as ApprovalOrder | null) ?? 'parallel',
-  }));
+  return rows.map((r) => {
+    const sheetId = r.sheet_id as string;
+    const canOpenSheet = viewable.get(sheetId) === true;
+    return {
+      approvalId: r.id as string,
+      canOpenSheet,
+      sheetId: canOpenSheet ? sheetId : null,
+      sheetName: canOpenSheet ? (r.sheet_name as string) : null,
+      rowId: canOpenSheet ? (r.row_id as string) : null,
+      rowLabel: canOpenSheet ? (labels.get(`${sheetId}/${r.row_id}`) ?? '') : null,
+      requestedBy: r.requested_by as string,
+      message: canOpenSheet ? ((r.message as string | null) ?? null) : null,
+      createdAt: iso(r.created_at),
+      expiresAt: iso(r.expires_at),
+      order: (r.approval_order as ApprovalOrder | null) ?? 'parallel',
+    };
+  });
 }
 
-/** Answer from inside the app, as the signed-in person named on the request. */
-export async function decideInApp(deps: ApprovalDeps, approvalId: string, email: string, decision: ApprovalDecision, comment: string | null): Promise<DecisionResult> {
-  const approver = (await deps.db.query<Row>('SELECT id FROM approval_approvers WHERE approval_id = $1 AND email = $2', [approvalId, email.toLowerCase()]))[0];
+/** Answer from inside the app, as the signed-in person named on the request. Needs the same sheet view as the inbox; otherwise use the emailed link. */
+export async function decideInApp(deps: ApprovalDeps, approvalId: string, user: AuthUser, decision: ApprovalDecision, comment: string | null): Promise<DecisionResult> {
+  const approver = (await deps.db.query<Row>('SELECT id FROM approval_approvers WHERE approval_id = $1 AND email = $2', [approvalId, user.email.toLowerCase()]))[0];
   if (!approver) throw notFound('You are not one of the approvers for this request.');
+  const sheet = (await deps.db.query<Row>('SELECT s.id, s.workspace_id FROM approvals a JOIN sheets s ON s.id = a.sheet_id WHERE a.id = $1', [approvalId]))[0];
+  if (!sheet) throw notFound('Approval not found.');
+  const access = await effectiveAccess(deps.db, user, { workspaceId: sheet.workspace_id as string, sheetId: sheet.id as string });
+  if (!can(access.role, access.userType, 'view')) throw forbidden('You can no longer open this sheet. Use the emailed link to answer.');
   return decide(deps, approver.id as string, decision, comment);
 }
 
