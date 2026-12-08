@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import type { CopyOptions } from '@gridworks/shared';
+import { atLeast, type CopyOptions } from '@gridworks/shared';
 import type { AuthUser } from '../auth/index.js';
 import { json, toJson, type Queryable } from '../db/index.js';
 import { notFound } from '../errors.js';
 import type { FileStorage } from '../storage/index.js';
+import { assetAccess, type AssetType } from './assets.js';
 import { writeAudit } from './audit.js';
 
 type Row = Record<string, unknown>;
@@ -198,8 +199,17 @@ export async function copySheetInto(
 /** Reports and dashboards of a copied workspace, pointed at the copied sheets and workspace. */
 export async function copyAssetsInto(q: Queryable, o: { sourceWorkspaceId: string; workspaceId: string; user: AuthUser; plan: Map<string, string> }): Promise<void> {
   const stamp = now();
-  const reports = await q.query<Row>('SELECT id, name, definition FROM reports WHERE workspace_id = $1 AND deleted_at IS NULL', [o.sourceWorkspaceId]);
-  const dashboards = await q.query<Row>('SELECT id, name, definition FROM dashboards WHERE workspace_id = $1 AND deleted_at IS NULL', [o.sourceWorkspaceId]);
+  // Only the reports and dashboards this person can view are copied, the same rule the sheets follow.
+  const visibleTo = async (type: AssetType, rows: Row[]) => {
+    const out: Row[] = [];
+    for (const r of rows) {
+      const access = await assetAccess(q, o.user, type, { id: r.id as string, workspaceId: o.sourceWorkspaceId });
+      if (atLeast(access.role, 'viewer')) out.push(r);
+    }
+    return out;
+  };
+  const reports = await visibleTo('report', await q.query<Row>('SELECT id, name, definition FROM reports WHERE workspace_id = $1 AND deleted_at IS NULL', [o.sourceWorkspaceId]));
+  const dashboards = await visibleTo('dashboard', await q.query<Row>('SELECT id, name, definition FROM dashboards WHERE workspace_id = $1 AND deleted_at IS NULL', [o.sourceWorkspaceId]));
   // Dashboards can show reports of the same workspace, so their ids go in the plan first.
   for (const r of reports) o.plan.set(r.id as string, randomUUID());
   for (const d of dashboards) o.plan.set(d.id as string, randomUUID());

@@ -118,7 +118,7 @@ export function GroupsPage() {
               <p className="muted">
                 Created by {selected.createdBy} {relTime(selected.createdAt)}.
               </p>
-              {selected.canManage && (
+              {selected.canManageMembers && (
                 <form
                   className="add-members"
                   onSubmit={(e) => {
@@ -150,7 +150,7 @@ export function GroupsPage() {
                         {m.displayName} <span className="muted">{m.email}</span>
                       </td>
                       <td>
-                        {selected.canManage ? (
+                        {selected.canManageMembers ? (
                           <select
                             value={m.role}
                             aria-label={`Role for ${m.email}`}
@@ -164,7 +164,7 @@ export function GroupsPage() {
                         )}
                       </td>
                       <td>
-                        {selected.canManage && (
+                        {selected.canManageMembers && (
                           <button
                             className="link danger"
                             onClick={() =>

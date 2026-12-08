@@ -67,6 +67,17 @@ describe('API groups', () => {
       assert.equal((await env.as(CASEY).post(`/api/groups/${g.id}/members`, { email: OTHER })).statusCode, 403);
     });
 
+    it('a group admin who did not create the group can rename it but cannot change who is in it', async () => {
+      const g = await mkGroup(SAM, 'Owned by Sam', [PAT]);
+      assert.equal((await put(SAM, 'PATCH', `/api/groups/${g.id}/members/${PAT}`, { role: 'admin' })).statusCode, 200);
+      assert.equal((await env.as(PAT).get(`/api/groups/${g.id}`)).json<GroupDetail>().canManageMembers, false);
+      assert.equal((await env.as(SAM).get(`/api/groups/${g.id}`)).json<GroupDetail>().canManageMembers, true);
+      assert.equal((await env.as(PAT).post(`/api/groups/${g.id}/members`, { email: NEW })).statusCode, 403, 'a co-admin cannot add');
+      assert.equal((await env.as(PAT).del(`/api/groups/${g.id}/members/${SAM}`)).statusCode, 403, 'a co-admin cannot remove');
+      assert.equal((await put(PAT, 'PATCH', `/api/groups/${g.id}/members/${SAM}`, { role: 'member' })).statusCode, 403, 'a co-admin cannot demote');
+      assert.equal((await put(PAT, 'PATCH', `/api/groups/${g.id}`, { name: 'Co-admin renamed' })).statusCode, 200);
+    });
+
     it('rename and delete need admin; deleting removes the group', async () => {
       const g = await mkGroup(SAM, 'Temporary');
       assert.equal((await put(PAT, 'PATCH', `/api/groups/${g.id}`, { name: 'Hijacked' })).statusCode, 403);

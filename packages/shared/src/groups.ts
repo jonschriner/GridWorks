@@ -23,8 +23,10 @@ export interface GroupMember {
 
 export interface GroupDetail extends GroupSummary {
   members: GroupMember[];
-  /** Whether the caller may change the group (a group admin or a system administrator). */
+  /** Whether the caller may change the group's name and description (a group admin or a system administrator). */
   canManage: boolean;
+  /** Whether the caller may add, remove or change the roles of members (the group owner or a system administrator). */
+  canManageMembers: boolean;
 }
 
 export interface GroupShare {

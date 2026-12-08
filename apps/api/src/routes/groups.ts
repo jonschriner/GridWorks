@@ -71,17 +71,22 @@ export function groupRoutes(app: FastifyInstance, ctx: AppContext) {
     return {
       ...s,
       canManage: !!user.isSystemAdmin || s.myRole === 'admin',
+      canManageMembers: !!user.isSystemAdmin || s.createdBy === user.email,
       members: members.map((m): GroupMember => ({ email: m.email as string, displayName: (m.display_name as string | null) ?? nameFromEmail(m.email as string), role: m.role as GroupRole, addedAt: iso(m.added_at) })),
     };
   }
 
-  async function requireManage(q: Queryable, user: AuthUser, id: string) {
+  async function requireManage(q: Queryable, user: AuthUser, id: string, who: 'admin' | 'owner' = 'admin') {
     internalOnly(user);
-    const g = (await q.query<{ id: string; name: string }>('SELECT id, name FROM groups WHERE id = $1', [id]))[0];
+    const g = (await q.query<{ id: string; name: string; created_by: string }>('SELECT id, name, created_by FROM groups WHERE id = $1', [id]))[0];
     if (!g) throw notFound('Group not found');
     if (!user.isSystemAdmin) {
-      const m = (await q.query<{ role: string }>('SELECT role FROM group_members WHERE group_id = $1 AND email = $2', [id, user.email]))[0];
-      if (m?.role !== 'admin') throw forbidden('Only group admins can change this group.');
+      if (who === 'owner') {
+        if (g.created_by !== user.email) throw forbidden('Only the group owner can change who is in this group.');
+      } else {
+        const m = (await q.query<{ role: string }>('SELECT role FROM group_members WHERE group_id = $1 AND email = $2', [id, user.email]))[0];
+        if (m?.role !== 'admin') throw forbidden('Only group admins can change this group.');
+      }
     }
     return g;
   }
@@ -161,7 +166,7 @@ export function groupRoutes(app: FastifyInstance, ctx: AppContext) {
     const list = [...new Set((Array.isArray(b.emails) ? b.emails : [b.email]).map(internalEmail))];
     if (b.role !== undefined && b.role !== 'member' && b.role !== 'admin') throw badRequest('role must be member or admin.');
     await db.tx(async (q) => {
-      const g = await requireManage(q, user, groupId);
+      const g = await requireManage(q, user, groupId, 'owner');
       const count = num((await q.query<{ n: unknown }>('SELECT COUNT(*) AS n FROM group_members WHERE group_id = $1', [groupId]))[0].n);
       const fresh = [];
       for (const email of list) if (!(await q.query('SELECT 1 FROM group_members WHERE group_id = $1 AND email = $2', [groupId, email])).length) fresh.push(email);
@@ -182,7 +187,7 @@ export function groupRoutes(app: FastifyInstance, ctx: AppContext) {
     const { groupId, email: raw } = params<{ groupId: string; email: string }>(req);
     const email = decodeURIComponent(raw).toLowerCase();
     await db.tx(async (q) => {
-      const g = await requireManage(q, user, groupId);
+      const g = await requireManage(q, user, groupId, 'owner');
       const target = (await q.query<{ role: string }>('SELECT role FROM group_members WHERE group_id = $1 AND email = $2', [groupId, email]))[0];
       if (!target) throw notFound('That person is not in the group.');
       if (target.role === 'admin') {
@@ -202,7 +207,7 @@ export function groupRoutes(app: FastifyInstance, ctx: AppContext) {
     const role = body<{ role: GroupRole }>(req).role;
     if (role !== 'member' && role !== 'admin') throw badRequest('role must be member or admin.');
     await db.tx(async (q) => {
-      await requireManage(q, user, groupId);
+      await requireManage(q, user, groupId, 'owner');
       const target = (await q.query<{ role: string }>('SELECT role FROM group_members WHERE group_id = $1 AND email = $2', [groupId, email]))[0];
       if (!target) throw notFound('That person is not in the group.');
       if (target.role === 'admin' && role === 'member') {
