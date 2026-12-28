@@ -1,0 +1,114 @@
+name: Deploy GridWorks to Azure
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: Optional image tag (defaults to the commit SHA)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: gridworks-azure-deploy
+  cancel-in-progress: false
+
+jobs:
+  test-and-deploy:
+    name: Test, build, and deploy
+    runs-on: ubuntu-latest
+    environment: azure-gridworks
+    env:
+      AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+      AZURE_WEBAPP_NAME: ${{ vars.AZURE_WEBAPP_NAME }}
+      AZURE_ACR_NAME: ${{ vars.AZURE_ACR_NAME }}
+      IMAGE_TAG: ${{ inputs.image_tag || github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Validate deployment settings
+        run: |
+          test -n "$AZURE_RESOURCE_GROUP"
+          test -n "$AZURE_WEBAPP_NAME"
+          test -n "$AZURE_ACR_NAME"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Test and build
+        run: npm test && npm run build
+
+      - name: Sign in to Azure
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Build image in Azure Container Registry
+        run: |
+          az acr build \
+            --registry "$AZURE_ACR_NAME" \
+            --image "gridworks:$IMAGE_TAG" \
+            --file Dockerfile \
+            .
+
+      - name: Resolve immutable image digest
+        id: image
+        run: |
+          digest=$(az acr repository show \
+            --name "$AZURE_ACR_NAME" \
+            --image "gridworks:$IMAGE_TAG" \
+            --query digest -o tsv)
+          echo "reference=${AZURE_ACR_NAME}.azurecr.io/gridworks@${digest}" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy image to App Service
+        run: |
+          az webapp config container set \
+            --resource-group "$AZURE_RESOURCE_GROUP" \
+            --name "$AZURE_WEBAPP_NAME" \
+            --container-image-name "${{ steps.image.outputs.reference }}" \
+            --container-registry-url "https://${AZURE_ACR_NAME}.azurecr.io"
+          az webapp restart \
+            --resource-group "$AZURE_RESOURCE_GROUP" \
+            --name "$AZURE_WEBAPP_NAME"
+
+      - name: Wait for health check
+        shell: bash
+        run: |
+          host=$(az webapp show \
+            --resource-group "$AZURE_RESOURCE_GROUP" \
+            --name "$AZURE_WEBAPP_NAME" \
+            --query defaultHostName -o tsv)
+          url="https://${host}/api/health"
+          for attempt in $(seq 1 30); do
+            code=$(curl --silent --show-error --output /tmp/health.json --write-out '%{http_code}' "$url" || true)
+            if [[ "$code" == "200" ]] && grep -Eq '"ok":[[:space:]]*true' /tmp/health.json; then
+              cat /tmp/health.json
+              echo "GRIDWORKS_URL=$url" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "Attempt $attempt/30: $code"
+            sleep 20
+          done
+          cat /tmp/health.json 2>/dev/null || true
+          echo "GridWorks did not become healthy." >&2
+          exit 1
+
+      - name: Deployment summary
+        run: |
+          {
+            echo "## GridWorks deployment"
+            echo
+            echo "- Image: \`${{ steps.image.outputs.reference }}\`"
+            echo "- Commit: \`${{ github.sha }}\`"
+            echo "- App: \`${AZURE_WEBAPP_NAME}\`"
+          } >> "$GITHUB_STEP_SUMMARY"

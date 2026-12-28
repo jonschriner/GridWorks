@@ -136,6 +136,42 @@ az webapp deploy -g rg-gridworks-pilot -n <webapp> --src-path app.zip --type zip
 
 Then **add the SPA redirect URIs** (step 1): on `GridWorks Web` (and `GridWorks External Web`) add the site origin, e.g. `https://<webapp>.azurewebsites.net` (plus `http://localhost:5173` for local testing only).
 
+### Repeat deployments without Azure Cloud Shell
+
+Cloud Shell sessions are ephemeral; do not use them to hold the source tree, migration files, generated
+parameter files, or deployment credentials. After the first infrastructure deployment, application updates
+use `.github/workflows/deploy-azure.yml`.
+
+The workflow:
+
+1. Checks out the exact GitHub commit.
+2. Runs `npm ci`, the complete test suite, and the production build.
+3. Signs in with Azure OpenID Connect (no client secret).
+4. Builds the container in ACR.
+5. Switches the existing App Service to the immutable image digest and restarts it.
+6. Waits for `/api/health` to report a healthy database and storage connection.
+
+One-time setup:
+
+1. Create the protected GitHub Environment `azure-gridworks` and permit deployments from `main`.
+2. From a durable authenticated workstation, run:
+   ```powershell
+   az login
+   pwsh scripts\setup-github-oidc.ps1 `
+     -AppName GridWorks-GitHub-Deploy `
+     -GitHubRepository jonschriner/GridWorks `
+     -ResourceGroup rg-gridworks-dev `
+     -Environment azure-gridworks
+   ```
+3. Add the printed `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, and `AZURE_SUBSCRIPTION_ID` as
+   **Environment secrets**.
+4. Add `AZURE_RESOURCE_GROUP`, `AZURE_WEBAPP_NAME`, and `AZURE_ACR_NAME` as **Environment variables**.
+5. Run **Actions → Deploy GridWorks to Azure → Run workflow**.
+
+The workflow changes only the App Service image. It does not recreate PostgreSQL, Blob Storage, Key Vault,
+application settings, or data. The repository, workflow variables, and Azure resources are the durable state;
+no files need to be re-uploaded into a new terminal for each deployment.
+
 ## 4. Startup, migrations and first run
 
 - On every start the app runs `apps/api/migrations/*.sql` in name order (`001_init` ... `011_gantt`), each in its own transaction, recorded in `schema_migrations`; applied files are skipped. There is no down-migration: **roll back by restoring the database** (step 7).
