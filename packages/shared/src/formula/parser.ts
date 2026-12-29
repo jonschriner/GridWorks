@@ -7,7 +7,7 @@
  *   term     := power (("*" | "/") power)*
  *   power    := unary ("^" unary)*
  *   unary    := ("-" | "+") unary | primary
- *   primary  := NUMBER | STRING | TRUE | FALSE | [Column Name](@row)? | NAME "(" args ")" | "(" expr ")"
+ *   primary  := NUMBER | STRING | TRUE | FALSE | [Column Name](@row)? | [Summary Field]# | NAME "(" args ")" | "(" expr ")"
  */
 
 export type BinaryOp = '+' | '-' | '*' | '/' | '^' | '&' | '=' | '<>' | '<' | '>' | '<=' | '>=';
@@ -19,6 +19,8 @@ export type Node =
   | { k: 'ref'; name: string }
   /** {Reference Name}: a named range on another sheet. */
   | { k: 'xref'; name: string }
+  /** [Field Name]# or Name#: a sheet summary field. */
+  | { k: 'summary'; name: string }
   /** @cell inside a criterion expression: the value being tested. */
   | { k: 'cell' }
   /** [A]:[B] - every row of one or more columns of this sheet. */
@@ -35,6 +37,7 @@ type Token =
   | { t: 'ident'; v: string; pos: number }
   | { t: 'ref'; v: string; pos: number; row: boolean }
   | { t: 'xref'; v: string; pos: number }
+  | { t: 'summary'; v: string; pos: number }
   | { t: 'cell'; pos: number }
   | { t: ':'; pos: number }
   | { t: 'op'; v: string; pos: number }
@@ -92,6 +95,11 @@ export function tokenize(src: string): Token[] {
       if (!name) throw new FormulaSyntaxError('Empty column reference', i);
       const refPos = i;
       i = end + 1;
+      if (src[i] === '#') {
+        tokens.push({ t: 'summary', v: name, pos: refPos });
+        i++;
+        continue;
+      }
       // Smartsheet-style "@row" suffix means "this row".
       const at = /^@row\b/i.exec(src.slice(i));
       if (at) i += at[0].length;
@@ -120,8 +128,9 @@ export function tokenize(src: string): Token[] {
     }
     if (/[A-Za-z_]/.test(c)) {
       const m = /^[A-Za-z_][A-Za-z0-9_.]*/.exec(src.slice(i))!;
-      tokens.push({ t: 'ident', v: m[0].toUpperCase(), pos: i });
-      i += m[0].length;
+      const summary = src[i + m[0].length] === '#';
+      tokens.push(summary ? { t: 'summary', v: m[0], pos: i } : { t: 'ident', v: m[0].toUpperCase(), pos: i });
+      i += m[0].length + (summary ? 1 : 0);
       continue;
     }
     const two = src.slice(i, i + 2);
@@ -216,6 +225,8 @@ export function parseFormula(source: string): Node {
         return { k: 'str', v: t.v };
       case 'xref':
         return { k: 'xref', name: t.v };
+      case 'summary':
+        return { k: 'summary', name: t.v };
       case 'cell':
         return { k: 'cell' };
       case 'ref': {
@@ -320,6 +331,15 @@ export function renameColumnInFormula(formula: string, oldName: string, newName:
   return rewriteBracketed(formula, '[', ']', oldName, newName);
 }
 
+/** Rewrite [Old Name]# (or Old#) summary field references, leaving strings and columns untouched. */
+export function renameSummaryInFormula(formula: string, oldName: string, newName: string): string {
+  const target = oldName.trim().toLowerCase();
+  return formula.replace(/"(?:[^"]|"")*"|\{[^}]*\}|\[([^\]]*)\](#?)|([A-Za-z_][A-Za-z0-9_.]*)#/g, (match, bracketed?: string, hash?: string, bare?: string) => {
+    const name = bare ?? (hash ? bracketed : undefined);
+    return name?.trim().toLowerCase() === target ? `[${newName}]#` : match;
+  });
+}
+
 function rewriteBracketed(formula: string, open: '[' | '{', close: ']' | '}', oldName: string, newName: string): string {
   let out = '';
   let i = 0;
@@ -345,7 +365,8 @@ function rewriteBracketed(formula: string, open: '[' | '{', close: ']' | '}', ol
         break;
       }
       const name = formula.slice(i + 1, end);
-      out += c === open && name.trim().toLowerCase() === target ? `${open}${newName}${close}` : formula.slice(i, end + 1);
+      const match = c === open && formula[end + 1] !== '#' && name.trim().toLowerCase() === target;
+      out += match ? `${open}${newName}${close}` : formula.slice(i, end + 1);
       i = end + 1;
       continue;
     }

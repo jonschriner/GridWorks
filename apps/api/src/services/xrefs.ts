@@ -9,11 +9,12 @@ import {
   type Column,
   type EngineRow,
   type SheetEvaluator,
+  type SummaryField,
   type XRefResult,
 } from '@gridworks/shared';
 import { iso, json, toJson, type Queryable } from '../db/index.js';
 import { badRequest } from '../errors.js';
-import { loadColumns, loadRawRows, withSystemCells, type RawRow } from './sheetData.js';
+import { loadColumns, loadRawRows, loadSummaryFields, withSystemCells, type RawRow } from './sheetData.js';
 
 export interface XRef {
   id: string;
@@ -71,6 +72,7 @@ interface SheetNode {
   columns: Column[];
   rows: EngineRow[];
   refs: Map<string, XRef>;
+  summary: SummaryField[];
 }
 
 type OrderedRow = RawRow & { depth: number };
@@ -94,7 +96,7 @@ export class Workbook {
   static async load(q: Queryable, sheetId: string, columns: Column[], ordered: OrderedRow[], refs: XRef[]): Promise<Workbook> {
     const wb = new Workbook(q);
     wb.rowTotal = ordered.length;
-    wb.nodes.set(sheetId, { columns, rows: toEngineRows(ordered), refs: new Map(refs.map((r) => [r.name.toLowerCase(), r])) });
+    wb.nodes.set(sheetId, { columns, rows: toEngineRows(ordered), refs: new Map(refs.map((r) => [r.name.toLowerCase(), r])), summary: await loadSummaryFields(q, sheetId) });
     let frontier = [...new Set(refs.map((r) => r.sourceSheetId))];
     for (let depth = 1; frontier.length && depth <= XSHEET_LIMITS.depth + 1; depth++) {
       const next: string[] = [];
@@ -115,7 +117,7 @@ export class Workbook {
         const cols = await loadColumns(q, id);
         const rows = orderTree(await loadRawRows(q, id));
         const sourceRefs = await loadXRefs(q, id);
-        wb.nodes.set(id, { columns: cols, rows: toEngineRows(withSystemCells(cols, rows)), refs: new Map(sourceRefs.map((r) => [r.name.toLowerCase(), r])) });
+        wb.nodes.set(id, { columns: cols, rows: toEngineRows(withSystemCells(cols, rows)), refs: new Map(sourceRefs.map((r) => [r.name.toLowerCase(), r])), summary: await loadSummaryFields(q, id) });
         next.push(...sourceRefs.map((r) => r.sourceSheetId));
       }
       frontier = next;
@@ -131,6 +133,7 @@ export class Workbook {
         today: this.today,
         shared: this.shared,
         scope: sheetId,
+        summary: node.summary,
         xref: (name) => this.resolve(sheetId, name),
       });
       this.evaluators.set(sheetId, ev);
@@ -171,7 +174,7 @@ export class Workbook {
 /** Computed values for a sheet, resolving cross-sheet references when it has any. */
 export async function computeWithXRefs(q: Queryable, sheetId: string, columns: Column[], ordered: OrderedRow[]): Promise<Map<string, Record<string, CellValue>>> {
   const refs = await loadXRefs(q, sheetId);
-  if (!refs.length) return computeSheet(columns, ordered);
+  if (!refs.length) return computeSheet(columns, ordered, { summary: await loadSummaryFields(q, sheetId) });
   return (await Workbook.load(q, sheetId, columns, ordered, refs)).values(sheetId);
 }
 

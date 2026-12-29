@@ -78,6 +78,8 @@ export interface ComputeOptions {
   today?: string;
   /** Resolves {Reference Name} to values from another sheet. Without it every cross-sheet reference is #INVALID REF. */
   xref?: (name: string) => XRefResult | undefined;
+  /** This sheet's summary fields, read by [Field Name]# references. */
+  summary?: readonly { name: string; value?: CellRaw }[];
   /** Shared across sheets of one pass (cycle detection and cost budget). */
   shared?: EvalShared;
   /** Distinguishes this sheet's cells from other sheets' cells in `shared.visiting`. */
@@ -166,6 +168,7 @@ export interface EvalContext {
   valueById(rowId: string, columnId: string): Scalar | FErr;
   today: string;
   xref(name: string): Val;
+  summary(name: string): Scalar | FErr;
   colRange(from: string, to: string): Val;
   rowRange(rowId: string, from: string, to: string): Val;
   /** Charge `n` cell reads against the pass budget; false when exhausted. */
@@ -201,6 +204,8 @@ function evaluate(node: Node, ctx: EvalContext): Val {
       return ctx.ref(ctx.rowId, node.name);
     case 'xref':
       return ctx.xref(node.name);
+    case 'summary':
+      return ctx.summary(node.name);
     case 'cell':
       return ctx.cell === undefined ? null : ctx.cell;
     case 'colrange':
@@ -1140,7 +1145,7 @@ export function formulaFor(column: EngineColumn, raw: CellRaw | undefined): stri
  * Validate a formula. Returns an error message or null.
  * `xrefNames` are the cross-sheet reference names defined on the sheet; when omitted, {references} are not checked.
  */
-export function validateFormula(formula: string, columnNames: string[], xrefNames?: string[]): string | null {
+export function validateFormula(formula: string, columnNames: string[], xrefNames?: string[], summaryNames?: string[]): string | null {
   let node: Node;
   try {
     node = parseFormula(formula);
@@ -1149,6 +1154,7 @@ export function validateFormula(formula: string, columnNames: string[], xrefName
   }
   const known = new Set(columnNames.map((n) => n.toLowerCase()));
   const knownRefs = xrefNames ? new Set(xrefNames.map((n) => n.toLowerCase())) : null;
+  const knownFields = summaryNames ? new Set(summaryNames.map((n) => n.trim().toLowerCase())) : null;
   let problem: string | null = null;
   forEachNode(node, (n) => {
     if (problem) return;
@@ -1156,6 +1162,7 @@ export function validateFormula(formula: string, columnNames: string[], xrefName
     else if ((n.k === 'colrange' || n.k === 'rowrange') && ![n.from, n.to].every((x) => known.has(x.toLowerCase()))) {
       problem = `Unknown column in range [${n.from}]:[${n.to}]`;
     } else if (n.k === 'xref' && knownRefs && !knownRefs.has(n.name.toLowerCase())) problem = `Unknown cross-sheet reference {${n.name}}`;
+    else if (n.k === 'summary' && knownFields && !knownFields.has(n.name.toLowerCase())) problem = `Unknown summary field [${n.name}]#`;
     else if (n.k === 'call' && !FUNCTIONS.has(n.name)) problem = `Unknown function ${n.name}()`;
   });
   return problem;
@@ -1203,6 +1210,7 @@ export function createEvaluator(columns: EngineColumn[], rows: EngineRow[], opti
   };
   const memo = new Map<string, Scalar | FErr>();
   const xrefCache = new Map<string, Val>();
+  const summaryByName = new Map((options.summary ?? []).map((f) => [f.name.trim().toLowerCase(), f.value]));
 
   const parse = (f: string): Node | FErr => {
     let n = parsed.get(f);
@@ -1302,6 +1310,12 @@ export function createEvaluator(columns: EngineColumn[], rows: EngineRow[], opti
     },
     valueById,
     xref: resolveXRef,
+    summary: (name) => {
+      const k = name.trim().toLowerCase();
+      if (!summaryByName.has(k)) return new FErr('#UNPARSEABLE');
+      const v = summaryByName.get(k);
+      return v === undefined || v === '' ? null : asErr(v as CellValue);
+    },
     colRange: (from, to) => {
       const span = columnSpan(from, to);
       if (!span) return new FErr('#REF');

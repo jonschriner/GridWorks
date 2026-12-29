@@ -172,7 +172,7 @@ export async function loadRowsDelta(
   if (withFormulas.length) return null;
   const raw = written.map(mapRawRow);
   const rows = raw.map((r) => ({ id: r.id, parentId: null, cells: withSystemValues(cols, r) }));
-  const ev = createEvaluator(cols, rows);
+  const ev = createEvaluator(cols, rows, { summary: await loadSummaryFields(q, sheetId) });
   return raw.map((r, i) => {
     const values: Record<string, CellValue> = {};
     for (const id of new Set([...plan.columnIds, ...modified])) values[id] = ev.value(rows[i].id, id);

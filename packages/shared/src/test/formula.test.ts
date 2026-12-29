@@ -6,6 +6,7 @@ import {
   parseFormula,
   referencedColumns,
   renameColumnInFormula,
+  renameSummaryInFormula,
   validateFormula,
   FormulaSyntaxError,
   type EngineColumn,
@@ -341,6 +342,19 @@ describe('formula tooling', () => {
     assert.match(validateFormula('[Cost]*[Nope]', ['Cost'])!, /Unknown column \[Nope\]/);
     assert.match(validateFormula('FOO([Cost])', ['Cost'])!, /Unknown function FOO/);
     assert.ok(validateFormula('[Cost] *', ['Cost']));
+  });
+  it('[Field]# and Field# read sheet summary fields; unknown fields are #UNPARSEABLE', () => {
+    const summary = [{ name: 'Project Name', value: 'Kawich' }, { name: 'Total', value: 4 }, { name: 'Due', value: '2026-05-13' }];
+    const run = (f: string) => evaluateFormula(f, { Total: 100 }, { summary });
+    assert.equal(run('[Project Name]# + " 10% Submittal"'), 'Kawich 10% Submittal');
+    assert.equal(run('Total# + [Total]'), 104);
+    assert.equal(run('[Due]#'), '2026-05-13');
+    assert.equal(run('[Nope]#'), '#UNPARSEABLE');
+  });
+  it('renaming columns and summary fields leaves the other kind of reference alone', () => {
+    const f = '[Total] + [Total]# + Total# & "Total#"';
+    assert.equal(renameColumnInFormula(f, 'Total', 'Sum'), '[Sum] + [Total]# + Total# & "Total#"');
+    assert.equal(renameSummaryInFormula(f, 'total', 'Grand Total'), '[Total] + [Grand Total]# + [Grand Total]# & "Total#"');
   });
   it('renameColumnInFormula rewrites references but not string literals', () => {
     assert.equal(

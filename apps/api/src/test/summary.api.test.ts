@@ -31,6 +31,21 @@ describe('API summary fields, views settings and sheets', () => {
     assert.equal((await env.as(JON).post(`/api/sheets/${env.scheduleId}/summary-fields`, { name: 'Bad', type: 'number', value: 'abc' })).statusCode, 400);
   });
 
+  it('formulas read summary fields and follow edits and renames', async () => {
+    const base = `/api/sheets/${env.scheduleId}`;
+    const field = (await env.as(JON).post(`${base}/summary-fields`, { name: 'Project Name', type: 'text', value: 'Kawich' })).json<SummaryField[]>().find((f) => f.name === 'Project Name')!;
+    const added = await env.as(JON).post(`${base}/columns`, { name: 'Label', type: 'formula', formula: '=[Project Name]# + " IFR"' });
+    assert.equal(added.statusCode, 201);
+    const columnId = added.json().column.id as string;
+    const first = async () => (await env.as(JON).get(base)).json<SheetPayload>();
+    assert.equal((await first()).rows[0].values[columnId], 'Kawich IFR');
+
+    await env.as(JON).patch(`${base}/summary-fields/${field.id}`, { value: 'Gamble', name: 'Project' });
+    const p = await first();
+    assert.equal(p.columns.find((c) => c.id === columnId)!.formula, '=[Project]# + " IFR"');
+    assert.equal(p.rows[0].values[columnId], 'Gamble IFR');
+  });
+
   it('view settings (gantt/card) persist per sheet', async () => {
     const p = (await env.as(JON).get(`/api/sheets/${env.scheduleId}`)).json<SheetPayload>();
     assert.ok(p.sheet.settings.gantt?.startColumnId);

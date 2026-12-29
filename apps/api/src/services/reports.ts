@@ -23,7 +23,7 @@ import {
 } from '@gridworks/shared';
 import type { AuthUser } from '../auth/index.js';
 import type { Queryable } from '../db/index.js';
-import { loadColumns, loadRawRows, withSystemCells } from './sheetData.js';
+import { loadColumns, loadRawRows, loadSummaryFields, withSystemCells } from './sheetData.js';
 
 export interface VisibleSheet {
   id: string;
@@ -84,7 +84,7 @@ export interface SheetValues {
 export async function loadSheetValues(q: Queryable, sheetId: string, columns?: Column[]): Promise<SheetValues> {
   const cols = columns ?? (await loadColumns(q, sheetId));
   const ordered = orderTree(await loadRawRows(q, sheetId));
-  const values = computeSheet(cols, withSystemCells(cols, ordered));
+  const values = computeSheet(cols, withSystemCells(cols, ordered), { summary: await loadSummaryFields(q, sheetId) });
   return { columns: cols, rows: ordered.map((r) => ({ id: r.id, cells: r.cells, values: values.get(r.id) ?? {}, locked: r.locked })) };
 }
 

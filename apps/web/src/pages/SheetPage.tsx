@@ -1066,7 +1066,10 @@ export function SheetPage({ sheetId, me, internalDomains }: { sheetId: string; m
             fields={data.summaryFields}
             canEdit={perm.editCells}
             canDefine={perm.defineSummary}
-            onFields={(f) => setData((d) => (d ? { ...d, summaryFields: f } : d))}
+            onFields={(f) => {
+              setData((d) => (d ? { ...d, summaryFields: f } : d));
+              void load(); // formulas may read summary fields
+            }}
             onClose={() => setPanel(null)}
           />
         )}

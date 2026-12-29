@@ -12,6 +12,7 @@ import {
   planShift,
   planSort,
   renameColumnInFormula,
+  renameSummaryInFormula,
   validateFormula,
   descendantIds,
   orderTree,
@@ -213,7 +214,7 @@ export function sheetRoutes(app: FastifyInstance, ctx: AppContext) {
       let formula: string | null = null;
       if (type === 'formula') {
         formula = requireString(b.formula, 'formula', 2000);
-        const err = validateFormula(formula, [...cols.map((c) => c.name), name], await xrefNames(q, sheetId));
+        const err = validateFormula(formula, [...cols.map((c) => c.name), name], await xrefNames(q, sheetId), (await loadSummaryFields(q, sheetId)).map((f) => f.name));
         if (err) throw badRequest(`Invalid formula: ${err}`);
       }
       let position = (cols.at(-1)?.position ?? 0) + 1024;
@@ -271,7 +272,7 @@ export function sheetRoutes(app: FastifyInstance, ctx: AppContext) {
       }
       const names = cols.map((c) => (c.id === columnId ? next.name : c.name));
       if (next.formula) {
-        const err = validateFormula(next.formula, names, await xrefNames(q, sheetId));
+        const err = validateFormula(next.formula, names, await xrefNames(q, sheetId), (await loadSummaryFields(q, sheetId)).map((f) => f.name));
         if (err) throw badRequest(`Invalid formula: ${err}`);
       }
 
@@ -726,7 +727,20 @@ export function sheetRoutes(app: FastifyInstance, ctx: AppContext) {
     if (!COLUMN_TYPES.includes(type) || isCalculatedType(type)) throw badRequest('Invalid summary field type');
     const options = b.options !== undefined || b.type !== undefined ? validateOptions(type, b.options ?? field.options) : field.options;
     const value = b.value !== undefined ? summaryValue({ name, type, options }, b.value) : field.value;
-    await db.query('UPDATE summary_fields SET name = $2, type = $3, options = $4::jsonb, value = $5::jsonb WHERE id = $1', [fieldId, name, type, toJson(options), toJson(value)]);
+    if (name !== field.name && /[\[\]]/.test(name)) throw badRequest('Summary field names cannot contain [ or ].');
+    await db.tx(async (q) => {
+      await q.query('UPDATE summary_fields SET name = $2, type = $3, options = $4::jsonb, value = $5::jsonb WHERE id = $1', [fieldId, name, type, toJson(options), toJson(value)]);
+      if (name === field.name) return;
+      // Keep formulas working: rewrite [Old Name]# references in column and cell formulas.
+      const rename = (f: string) => renameSummaryInFormula(f, field.name, name);
+      for (const c of await loadColumns(q, sheetId)) {
+        if (c.formula && rename(c.formula) !== c.formula) await q.query('UPDATE sheet_columns SET formula = $2 WHERE id = $1', [c.id, rename(c.formula)]);
+      }
+      for (const r of await loadRawRows(q, sheetId)) {
+        const cells = Object.fromEntries(Object.entries(r.cells).map(([k, v]) => [k, typeof v === 'string' && v.startsWith('=') ? rename(v) : v]));
+        if (Object.keys(cells).some((k) => cells[k] !== r.cells[k])) await q.query('UPDATE sheet_rows SET cells = $2::jsonb WHERE id = $1', [r.id, toJson(cells)]);
+      }
+    });
     if (b.value !== undefined && value !== field.value) {
       await writeAudit(db, [{ sheetId, columnId: fieldId, action: 'summary.update', oldValue: field.value, newValue: value, userEmail: user.email }]);
     } else if (structural) {
