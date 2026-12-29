@@ -9,7 +9,9 @@
     "test": "node ../../scripts/run-tests.mjs dist/test",
     "start": "node dist/server.js",
     "cf-import": "node dist/cf-import-cli.js",
-    "xref-import": "node dist/xref-import-cli.js"
+    "xref-import": "node dist/xref-import-cli.js",
+    "report-import": "node dist/report-import-cli.js",
+    "dashboard-import": "node dist/dashboard-import-cli.js"
   },
   "dependencies": {
     "@azure/identity": "^4.5.0",

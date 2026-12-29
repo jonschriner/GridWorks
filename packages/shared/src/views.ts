@@ -3,7 +3,7 @@
  * A view is display state only (filter, sort, columns, mode, collapsed rows). It never carries data and
  * never grants access: every view lives under a sheet and is only readable by people who can open it.
  */
-import { parseFilterDefinition, type FilterDefinition, type ParseResult } from './filter.js';
+import { filterColumnIds, parseFilterDefinition, pruneFilterColumns, type FilterDefinition, type ParseResult } from './filter.js';
 import { MAX_SORT_KEYS, type SortKey } from './sort.js';
 import { MAX_FROZEN_COLUMNS, type Column } from './types.js';
 
@@ -99,7 +99,7 @@ export function parseViewState(input: unknown): ParseResult<ViewState> {
 
 /** Column ids a state refers to (filter, sort, hidden, order), for save-time validation. */
 export function viewColumnRefs(state: ViewState): string[] {
-  return [...(state.filter?.conditions.map((c) => c.columnId) ?? []), ...state.sort.map((k) => k.columnId), ...state.hiddenColumns, ...state.columnOrder];
+  return [...(state.filter ? filterColumnIds(state.filter) : []), ...state.sort.map((k) => k.columnId), ...state.hiddenColumns, ...state.columnOrder];
 }
 
 /** Columns in a view's display order. Unknown ids are ignored and unlisted columns keep sheet order at the end. */
@@ -137,8 +137,7 @@ export function reconcileViewState(state: ViewState, columns: readonly Pick<Colu
 
   let filter: FilterDefinition | null = null;
   if (state.filter) {
-    const conditions = state.filter.conditions.filter((c) => keep(c.columnId));
-    filter = conditions.length ? { ...state.filter, conditions } : null;
+    filter = pruneFilterColumns(state.filter, keep);
   }
   const seen = new Set<string>();
   const sort = state.sort.filter((k) => keep(k.columnId) && !seen.has(k.columnId) && !!seen.add(k.columnId));

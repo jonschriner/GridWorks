@@ -1,4 +1,4 @@
-import { columnKind, type Column, type FilterCondition, type FilterDefinition, type FilterOperator } from '@gridworks/shared';
+import { columnKind, isFilterGroup, type Column, type FilterCondition, type FilterDefinition, type FilterItem, type FilterOperator } from '@gridworks/shared';
 
 const LABELS: Record<FilterOperator, string> = {
   is: 'is',
@@ -39,33 +39,37 @@ const scaleValue = (v: FilterCondition['value'], factor: number): FilterConditio
 /** Convert a stored definition to what the dialog edits. */
 export function toDraft(def: FilterDefinition, columns: readonly Column[]): FilterDefinition {
   const byId = new Map(columns.map((c) => [c.id, c]));
+  const convert = (item: FilterItem): FilterItem => {
+    if (isFilterGroup(item)) return { ...item, conditions: item.conditions.map(convert) };
+    const col = byId.get(item.columnId);
+    return !col || !isPercent(col) ? { ...item } : { ...item, value: scaleValue(item.value, 100), value2: scaleValue(item.value2, 100) };
+  };
   return {
     ...def,
-    conditions: def.conditions.map((c) => {
-      const col = byId.get(c.columnId);
-      if (!col || !isPercent(col)) return { ...c };
-      return { ...c, value: scaleValue(c.value, 100), value2: scaleValue(c.value2, 100) };
-    }),
+    conditions: def.conditions.map(convert),
   };
 }
 
 /** Convert dialog state back to a storable definition: numbers become numbers, percents become fractions. */
 export function fromDraft(draft: FilterDefinition, columns: readonly Column[]): FilterDefinition {
   const byId = new Map(columns.map((c) => [c.id, c]));
+  const convert = (item: FilterItem): FilterItem => {
+    if (isFilterGroup(item)) return { ...item, conditions: item.conditions.map(convert) };
+    const c = item;
+    const col = byId.get(c.columnId);
+    const kind = col ? columnKind(col) : 'text';
+    const numeric = kind === 'number' || c.operator === 'lastNDays' || c.operator === 'nextNDays';
+    const factor = col && isPercent(col) ? 0.01 : 1;
+    const out: FilterCondition = { columnId: c.columnId, operator: c.operator };
+    const v = numeric ? scaleValue(c.value, factor) : c.value;
+    const v2 = numeric ? scaleValue(c.value2, factor) : c.value2;
+    if (v !== undefined && v !== '') out.value = v;
+    if (v2 !== undefined && v2 !== '') out.value2 = v2;
+    return out;
+  };
   return {
     ...draft,
-    conditions: draft.conditions.map((c) => {
-      const col = byId.get(c.columnId);
-      const kind = col ? columnKind(col) : 'text';
-      const numeric = kind === 'number' || c.operator === 'lastNDays' || c.operator === 'nextNDays';
-      const factor = col && isPercent(col) ? 0.01 : 1;
-      const out: FilterCondition = { columnId: c.columnId, operator: c.operator };
-      const v = numeric ? scaleValue(c.value, factor) : c.value;
-      const v2 = numeric ? scaleValue(c.value2, factor) : c.value2;
-      if (v !== undefined && v !== '') out.value = v;
-      if (v2 !== undefined && v2 !== '') out.value2 = v2;
-      return out;
-    }),
+    conditions: draft.conditions.map(convert),
   };
 }
 

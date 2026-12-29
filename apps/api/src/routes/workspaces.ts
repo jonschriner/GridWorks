@@ -86,6 +86,7 @@ export function workspaceRoutes(app: FastifyInstance, ctx: AppContext) {
       if (s.sheet_id) sheetRole.set(s.sheet_id, maxRole(sheetRole.get(s.sheet_id), s.role));
     }
     const workspaces = await db.query<{ id: string; name: string; is_template: boolean }>('SELECT id, name, is_template FROM workspaces WHERE deleted_at IS NULL ORDER BY name');
+    if (user.isSystemAdmin && userType === 'internal') for (const w of workspaces) wsRole.set(w.id, 'owner');
     const sheets = await db.query<{ id: string; workspace_id: string; name: string; updated_at: unknown; is_template: boolean; folder_id: string | null }>(
       'SELECT id, workspace_id, name, updated_at, is_template, folder_id FROM sheets WHERE deleted_at IS NULL ORDER BY name',
     );

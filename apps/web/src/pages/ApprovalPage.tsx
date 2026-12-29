@@ -57,7 +57,7 @@ export function ApprovalPage(ref: ApprovalRef) {
           <>
             <h1>Approval requested</h1>
             <p className="muted">
-              <strong>{view.requestedBy}</strong> asked <strong>{view.approverEmail}</strong> to approve a row in “{view.sheetName}”.
+              <strong>{view.requestedBy}</strong> asked <strong>{view.approverEmail}</strong> to approve a row{view.sheetName && <> in “{view.sheetName}”</>}.
             </p>
             {view.message && <blockquote className="approval-message">{view.message}</blockquote>}
             <dl className="approval-fields">

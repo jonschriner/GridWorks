@@ -57,9 +57,9 @@ export interface NewApproval {
   order?: ApprovalOrder;
 }
 
-/** What the person opening the emailed link sees. */
+/** What the person opening the emailed link sees. Sheet name, message and fields are null or empty unless they can view the sheet. */
 export interface PublicApprovalView {
-  sheetName: string;
+  sheetName: string | null;
   requestedBy: string;
   message: string | null;
   approverEmail: string;

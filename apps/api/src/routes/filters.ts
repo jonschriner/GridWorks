@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
-import { atLeast, can, parseFilterDefinition, type FilterDefinition, type SavedFilter } from '@gridworks/shared';
+import { atLeast, can, filterColumnIds, parseFilterDefinition, type FilterDefinition, type SavedFilter } from '@gridworks/shared';
 import type { AppContext } from '../context.js';
 import { bool, iso, json, toJson } from '../db/index.js';
 import { badRequest, conflict, forbidden, notFound } from '../errors.js';
@@ -37,8 +37,8 @@ export function filterRoutes(app: FastifyInstance, ctx: AppContext) {
     const parsed = parseFilterDefinition(input);
     if (!parsed.ok) throw badRequest(parsed.error);
     const known = new Set((await loadColumns(db, sheetId)).map((c) => c.id));
-    const unknown = parsed.value.conditions.find((c) => !known.has(c.columnId));
-    if (unknown) throw badRequest(`Unknown column ${unknown.columnId}`);
+    const unknown = filterColumnIds(parsed.value).find((id) => !known.has(id));
+    if (unknown) throw badRequest(`Unknown column ${unknown}`);
     return parsed.value;
   }
 

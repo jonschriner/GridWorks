@@ -52,6 +52,9 @@ export async function accessible(q: Queryable, user: AuthUser): Promise<{ sheets
     if (s.workspace_id) wsRole.set(s.workspace_id, maxRole(wsRole.get(s.workspace_id), s.role));
     if (s.sheet_id) sheetRole.set(s.sheet_id, maxRole(sheetRole.get(s.sheet_id), s.role));
   }
+  if (user.isSystemAdmin && user.userType === 'internal') {
+    for (const w of await q.query<{ id: string }>('SELECT id FROM workspaces WHERE deleted_at IS NULL')) wsRole.set(w.id, 'owner');
+  }
   if (!wsRole.size && !sheetRole.size) return { sheets: [], workspaces: [] };
 
   const rows = await q.query<Row>(

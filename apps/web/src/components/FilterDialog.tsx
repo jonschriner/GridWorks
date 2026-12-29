@@ -1,12 +1,15 @@
 import { useState } from 'react';
 import {
   columnKind,
+  isFilterGroup,
   operandCount,
   operatorsFor,
   usableConditions,
   type Column,
   type FilterCondition,
   type FilterDefinition,
+  type FilterGroup,
+  type FilterItem,
   type FilterOperator,
 } from '@gridworks/shared';
 import type { Contact } from '../api';
@@ -45,17 +48,21 @@ export function FilterDialog({ columns, contacts, initial, canShare, onClose, on
 
   const byId = new Map(columns.map((c) => [c.id, c]));
   const patch = (i: number, next: Partial<FilterCondition>) =>
-    setDraft((d) => ({ ...d, conditions: d.conditions.map((c, j) => (j === i ? { ...c, ...next } : c)) }));
+    setDraft((d) => ({ ...d, conditions: d.conditions.map((c, j) => (j === i && !isFilterGroup(c) ? { ...c, ...next } : c)) }));
 
   const changeColumn = (i: number, columnId: string) => {
     const col = byId.get(columnId)!;
     const ops = operatorsFor(columnKind(col));
-    const op = ops.includes(draft.conditions[i].operator) ? draft.conditions[i].operator : ops[0];
+    const current = draft.conditions[i];
+    if (isFilterGroup(current)) return;
+    const op = ops.includes(current.operator) ? current.operator : ops[0];
     patch(i, { columnId, operator: op, value: defaultOperand(op), value2: undefined });
   };
   const changeOperator = (i: number, operator: FilterOperator) => {
-    const keep = operandCount(operator) > 0 && operandCount(draft.conditions[i].operator) > 0;
-    patch(i, { operator, value: keep ? draft.conditions[i].value ?? defaultOperand(operator) : defaultOperand(operator), value2: keep ? draft.conditions[i].value2 : undefined });
+    const current = draft.conditions[i];
+    if (isFilterGroup(current)) return;
+    const keep = operandCount(operator) > 0 && operandCount(current.operator) > 0;
+    patch(i, { operator, value: keep ? current.value ?? defaultOperand(operator) : defaultOperand(operator), value2: keep ? current.value2 : undefined });
   };
 
   const definition = fromDraft(draft, columns);
@@ -93,6 +100,11 @@ export function FilterDialog({ columns, contacts, initial, canShare, onClose, on
       </div>
       <div className="filter-conditions">
         {draft.conditions.map((c, i) => {
+          if (isFilterGroup(c)) return <div className="filter-group" key={i}>
+            <strong>{c.match === 'any' ? 'Any (OR)' : 'All (AND)'} group</strong>
+            <NestedConditions group={c} columns={columns} />
+            <button className="icon-btn" onClick={() => setDraft((d) => ({ ...d, conditions: d.conditions.filter((_, j) => j !== i) }))} aria-label={`Remove group ${i + 1}`}>✕</button>
+          </div>;
           const col = byId.get(c.columnId);
           return (
             <div className="filter-cond" key={i} role="group" aria-label={`Condition ${i + 1}`}>
@@ -115,6 +127,10 @@ export function FilterDialog({ columns, contacts, initial, canShare, onClose, on
               <button className="icon-btn" onClick={() => setDraft((d) => ({ ...d, conditions: d.conditions.filter((_, j) => j !== i) }))} aria-label={`Remove condition ${i + 1}`} title="Remove condition">
                 ✕
               </button>
+              <button className="link" disabled={!columns.length} onClick={() => setDraft((d) => ({
+                ...d,
+                conditions: [...d.conditions, { match: 'any', conditions: [{ columnId: columns[0].id, operator: operatorsFor(columnKind(columns[0]))[0] }] }],
+              }))}>+ Add condition group</button>
             </div>
           );
         })}
@@ -160,6 +176,13 @@ export function FilterDialog({ columns, contacts, initial, canShare, onClose, on
       </div>
     </Modal>
   );
+}
+
+function NestedConditions({ group, columns }: { group: FilterGroup; columns: Column[] }) {
+  const byId = new Map(columns.map((c) => [c.id, c]));
+  return <ul>{group.conditions.map((item, i) => isFilterGroup(item)
+    ? <li key={i}><NestedConditions group={item} columns={columns} /></li>
+    : <li key={i}>{byId.get(item.columnId)?.name ?? item.columnId} — {operatorLabel(item.operator)}{item.value === undefined ? '' : ` ${String(item.value)}`}</li>)}</ul>;
 }
 
 function Operands({ column, cond, contacts, onChange }: { column: Column; cond: FilterCondition; contacts: Contact[]; onChange: (next: Partial<FilterCondition>) => void }) {

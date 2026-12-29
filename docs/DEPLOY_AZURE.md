@@ -154,15 +154,20 @@ The workflow:
 One-time setup:
 
 1. Create the protected GitHub Environment `azure-gridworks` and permit deployments from `main`.
-2. From a durable authenticated workstation, run:
+2. Create a user-assigned managed identity for GitHub. This needs no Entra app registration rights, only
+   Owner on the resource group. From a workstation with the Azure CLI, run:
    ```powershell
    az login
    pwsh scripts\setup-github-oidc.ps1 `
-     -AppName GridWorks-GitHub-Deploy `
      -GitHubRepository jonschriner/GridWorks `
-     -ResourceGroup rg-gridworks-dev `
-     -Environment azure-gridworks
+     -ResourceGroup rg-gridworks-pilot-wus2
    ```
+   Or do the same in the portal: create the identity `id-gridworks-github-deploy`; under
+   **Federated credentials** add issuer `https://token.actions.githubusercontent.com`, audience
+   `api://AzureADTokenExchange` and subject
+   `repo:<owner>@<owner-id>/<repo>@<repo-id>:environment:azure-gridworks`; then under
+   **Azure role assignments** grant it Contributor on the resource group. The numeric IDs are
+   `owner.id` and `id` from `https://api.github.com/repos/<owner>/<repo>`.
 3. Add the printed `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, and `AZURE_SUBSCRIPTION_ID` as
    **Environment secrets**.
 4. Add `AZURE_RESOURCE_GROUP`, `AZURE_WEBAPP_NAME`, and `AZURE_ACR_NAME` as **Environment variables**.

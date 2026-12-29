@@ -48,6 +48,12 @@ describe('Approval requests and scheduled automations', () => {
     return env.as(as).post(`/api/approvals/${approvalId}/decision`, { decision, comment });
   };
   const approvals = async (rowId: string) => (await env.as(SAM).get(`${sheetUrl()}/rows/${rowId}/approvals`)).json<ApprovalInfo[]>();
+  const shareWith = (email: string) => env.as(JON).post(`${sheetUrl()}/shares`, { email, role: 'viewer' });
+  const unshare = async (email: string) => {
+    const share = (await env.as(JON).get(`${sheetUrl()}/shares`)).json<{ id: string; email: string }[]>().find((s) => s.email === email);
+    assert.ok(share, `${email} has a share to revoke`);
+    assert.equal((await env.as(JON).del(`${sheetUrl()}/shares/${share.id}`)).statusCode, 204);
+  };
   const engineAt = (iso: string) => {
     const clock = { now: Date.parse(iso) };
     const engine = new AutomationEngine({ db: env.ctx.db, email: env.ctx.email, cfg: env.ctx.cfg, notifier: env.ctx.notifications, clock: () => clock.now });
@@ -61,6 +67,8 @@ describe('Approval requests and scheduled automations', () => {
     assert.ok(added.statusCode < 300, added.body);
     const p = await load();
     c = { issue: col(p, 'Issue'), status: col(p, 'Status'), priority: col(p, 'Priority'), due: col(p, 'Due'), resolved: col(p, 'Resolved'), approval: col(p, 'Approval') };
+    // Approvers must be able to view the sheet to be asked.
+    for (const e of [BOSS, CLIENT]) assert.equal((await shareWith(e)).statusCode, 201, `share with ${e}`);
   });
   after(() => env.close());
 
@@ -251,20 +259,43 @@ describe('Approval requests and scheduled automations', () => {
       assert.equal((await env.as(ALEX).post(`/api/approvals/${a.id}/decision`, { decision: 'approved' })).statusCode, 200, 'answers once opened');
     });
 
-    it('withholds the sheet, row and message from an approver who cannot open the sheet, and refuses in-app answers', async () => {
+    it('refuses to ask an approver who cannot view the sheet, and creates nothing', async () => {
+      const row = await addRow({ [c.issue]: 'No access' });
+      const stranger = 'nobody.here@hdrinc.com';
+      const r = await request(row, { recipients: [stranger, BOSS] });
+      assert.equal(r.statusCode, 400, r.body);
+      assert.match(r.json().error, /nobody\.here@hdrinc\.com/);
+      assert.equal((await approvals(row)).length, 0, 'no request was recorded');
+    });
+
+    it('hides the sheet name, message and row from an approver who lost access, and refuses their answers', async () => {
       const row = await addRow({ [c.issue]: 'Secret row' });
       const a = (await request(row, { recipients: [BOSS], message: 'Please review the secret' })).json<ApprovalInfo>();
-      const hidden = (await env.as(BOSS).get('/api/approvals/inbox')).json<InboxApproval[]>().find((x) => x.approvalId === a.id);
-      assert.ok(hidden, 'still listed so they know it is waiting');
-      assert.equal(hidden.canOpenSheet, false);
-      assert.equal(hidden.sheetId, null);
-      assert.equal(hidden.sheetName, null);
-      assert.equal(hidden.rowId, null);
-      assert.equal(hidden.rowLabel, null);
-      assert.equal(hidden.message, null);
-      assert.equal((await decideInAppAs(BOSS, a.id, 'approved')).statusCode, 403, 'no in-app answer without sheet access');
-      assert.equal((await answer(linkFor(BOSS), 'approved')).statusCode, 200, 'the emailed link still works');
+      const token = linkFor(BOSS);
+      const initial = (await view(token)).json<PublicApprovalView>();
+      assert.ok(initial.sheetName, 'shows the sheet name while they can view it');
+      assert.equal(initial.message, 'Please review the secret');
+      await unshare(BOSS);
+      try {
+        const hidden = (await env.as(BOSS).get('/api/approvals/inbox')).json<InboxApproval[]>().find((x) => x.approvalId === a.id);
+        assert.ok(hidden, 'still listed so they know it is waiting');
+        assert.equal(hidden.canOpenSheet, false);
+        assert.equal(hidden.sheetId, null);
+        assert.equal(hidden.sheetName, null);
+        assert.equal(hidden.rowId, null);
+        assert.equal(hidden.rowLabel, null);
+        assert.equal(hidden.message, null);
+        const after = (await view(token)).json<PublicApprovalView>();
+        assert.equal(after.sheetName, null);
+        assert.equal(after.message, null);
+        assert.deepEqual(after.fields, []);
+        assert.equal((await answer(token, 'approved')).statusCode, 403, 'no answer through the emailed link');
+        assert.equal((await decideInAppAs(BOSS, a.id, 'approved')).statusCode, 403, 'no in-app answer');
+      } finally {
+        await shareWith(BOSS);
+      }
     });
+
 
     it('reminders repeat every few days, stop after three, and escalate to the requester once', async () => {
       const row = await addRow({ [c.issue]: 'Chasing' });

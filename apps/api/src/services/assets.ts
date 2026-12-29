@@ -69,6 +69,7 @@ export interface AssetAccess {
 /** Effective role on an asset = highest of its own shares and shares of its workspace, capped for externals. */
 export async function assetAccess(q: Queryable, user: AuthUser, type: AssetType, asset: Pick<AssetRecord, 'id' | 'workspaceId'>): Promise<AssetAccess> {
   const { ws, direct, userType } = await userShares(q, user, type);
+  if (user.isSystemAdmin && userType === 'internal') return { role: 'owner', userType };
   const role = capRole(
     maxRole(...ws.filter((s) => s.workspace_id === asset.workspaceId).map((s) => s.role), ...direct.filter((d) => d.asset_id === asset.id).map((d) => d.role)),
     userType,

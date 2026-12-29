@@ -258,6 +258,19 @@ const ids = (rows: { id: string }[]) => rows.map((r) => r.id);
 const checked = def([{ columnId: 'done', operator: 'isChecked' }]);
 
 describe('applyFilter', () => {
+  it('evaluates nested AND/OR groups', () => {
+    const nested: FilterDefinition = {
+      match: 'all', showParents: false,
+      conditions: [
+        { match: 'any', conditions: [
+          { columnId: 'name', operator: 'is', value: 'Task 1' },
+          { columnId: 'name', operator: 'is', value: 'Task 3' },
+        ] },
+        { columnId: 'done', operator: 'isChecked' },
+      ],
+    };
+    assert.deepEqual(ids(applyFilter(tree(), columns, nested, ctx).rows), ['T1', 'T3']);
+  });
   it('is inactive without a definition or without usable conditions', () => {
     assert.equal(applyFilter(tree(), columns, null, ctx).active, false);
     assert.equal(applyFilter(tree(), columns, def([]), ctx).rows.length, 8);

@@ -141,6 +141,15 @@ export interface CreateApprovalInput {
 
 type MailKind = 'request' | 'turn' | 'reminder';
 
+const CANNOT_VIEW_SHEET = 'You can no longer open this sheet, so this request cannot be answered.';
+
+/** Whether this address can currently view the sheet. Matches shares by email, so people who have never signed in are covered. */
+async function canViewSheet(q: Queryable, email: string, sheet: SheetRecord): Promise<boolean> {
+  // Share rows carry the external flag, and effectiveAccess applies it, so the baseline user type here is fine.
+  const access = await effectiveAccess(q, { email: email.toLowerCase(), userType: 'internal' }, { workspaceId: sheet.workspaceId, sheetId: sheet.id });
+  return can(access.role, access.userType, 'view');
+}
+
 async function primaryLabel(q: Queryable, sheetId: string, rowId: string): Promise<string> {
   const columns = await loadColumns(q, sheetId);
   const primary = columns.find((c) => c.isPrimary);
@@ -186,6 +195,9 @@ export async function createApproval(deps: ApprovalDeps, r: CreateApprovalInput)
   const recipients = [...new Set(r.recipients.map((x) => x.trim().toLowerCase()))].filter((x) => EMAIL_RE.test(x));
   if (!recipients.length) throw badRequest('Add at least one approver with a valid email address.');
   if (recipients.length > MAX_APPROVERS) throw badRequest(`An approval can have at most ${MAX_APPROVERS} approvers.`);
+  const unable: string[] = [];
+  for (const e of recipients) if (!(await canViewSheet(db, e, r.sheet))) unable.push(e);
+  if (unable.length) throw badRequest(`These approvers cannot view "${r.sheet.name}", so they cannot be asked to approve: ${unable.join(', ')}. Share the sheet with them first.`);
   if (r.statusColumnId) {
     const problem = statusColumnProblem((await loadColumns(db, r.sheet.id)).find((c) => c.id === r.statusColumnId));
     if (problem) throw badRequest(problem);
@@ -235,17 +247,18 @@ export async function publicView(db: Db, approverId: string): Promise<PublicAppr
   const { approver, approval } = await approverRow(db, approverId);
   const sheet = await getSheetRecord(db, approval.sheet_id as string);
   if (!sheet) throw gone('This sheet no longer exists.');
+  const canView = await canViewSheet(db, approver.email as string, sheet);
   const columns = await loadColumns(db, sheet.id);
-  const row = (await loadRows(db, sheet.id, columns)).find((x) => x.id === approval.row_id);
+  const row = canView ? (await loadRows(db, sheet.id, columns)).find((x) => x.id === approval.row_id) : undefined;
   const fields = row ? columns.map((c) => ({ name: c.name, value: displayValue(row.values[c.id]) })).filter((f) => f.value !== '').slice(0, 40) : [];
   const all = await db.query<Row>('SELECT status, step FROM approval_approvers WHERE approval_id = $1', [approval.id]);
   const order = (approval.approval_order as ApprovalOrder | null) ?? 'parallel';
   const expiresAt = iso(approval.expires_at);
   const myTurn = approver.status === 'pending' && effective(approval.status as string, expiresAt) === 'pending' && isActiveStep(order, Number(approver.step), all.map((a) => ({ status: a.status, step: a.step })));
   return {
-    sheetName: sheet.name,
+    sheetName: canView ? sheet.name : null,
     requestedBy: approval.requested_by as string,
-    message: (approval.message as string | null) ?? null,
+    message: canView ? ((approval.message as string | null) ?? null) : null,
     approverEmail: approver.email as string,
     myStatus: approver.status as ApproverStatus,
     myComment: (approver.comment as string | null) ?? null,
@@ -271,6 +284,8 @@ export async function decide(deps: ApprovalDeps, approverId: string, decision: A
   const { db } = deps;
   const outcome = await db.tx(async (q) => {
     const { approver, approval } = await approverRow(q, approverId);
+    const approvalSheet = await getSheetRecord(q, approval.sheet_id as string);
+    if (!approvalSheet || !(await canViewSheet(q, approver.email as string, approvalSheet))) throw forbidden(CANNOT_VIEW_SHEET);
     const status = effective(approval.status as string, iso(approval.expires_at));
     if (status === 'expired') throw gone('This approval request has expired.');
     if (status === 'cancelled') throw gone('This approval request was cancelled or replaced by a newer one.');
@@ -363,7 +378,7 @@ async function inAppApprover(db: Db, approvalId: string, user: AuthUser): Promis
   const sheet = (await db.query<Row>('SELECT s.id, s.workspace_id FROM approvals a JOIN sheets s ON s.id = a.sheet_id WHERE a.id = $1', [approvalId]))[0];
   if (!sheet) throw notFound('Approval not found.');
   const access = await effectiveAccess(db, user, { workspaceId: sheet.workspace_id as string, sheetId: sheet.id as string });
-  if (!can(access.role, access.userType, 'view')) throw forbidden('You can no longer open this sheet. Use the emailed link to answer.');
+  if (!can(access.role, access.userType, 'view')) throw forbidden(CANNOT_VIEW_SHEET);
   return approver.id as string;
 }
 
@@ -374,7 +389,7 @@ export async function viewInApp(db: Db, approvalId: string, user: AuthUser): Pro
   return publicView(db, approverId);
 }
 
-/** Answer from inside the app, as the signed-in person named on the request. Needs the same sheet view as the inbox; otherwise use the emailed link. */
+/** Answer from inside the app, as the signed-in person named on the request. Needs the same sheet view as the inbox. */
 export async function decideInApp(deps: ApprovalDeps, approvalId: string, user: AuthUser, decision: ApprovalDecision, comment: string | null): Promise<DecisionResult> {
   return decide(deps, await inAppApprover(deps.db, approvalId, user), decision, comment);
 }

@@ -384,6 +384,22 @@ Sizing context: the Smartsheet source held 37 reports and 2 dashboards, so both 
 
 **API:** `GET/POST /api/reports`, `GET /api/reports/source-catalog`, `POST /api/reports/preview`, `GET/PATCH/DELETE /api/reports/:id`, `GET /api/reports/:id/data`, `GET /api/reports/:id/export`, `PATCH /api/reports/:id/rows/:rowId`; the same shape under `/api/dashboards` (`/data` returns data per widget id, `/preview` evaluates an unsaved definition); `/api/{reports|dashboards}/:id/shares`. **Code:** `packages/shared/src/{aggregate,reports,dashboard}.ts`, `apps/api/src/services/{assets,reports,dashboards}.ts`, routes `reports.ts`, `dashboards.ts`, `assetShares.ts`, migration `008_reports.sql`, web `pages/{AssetList,ReportPage,ReportBuilder,DashboardPage}.tsx`.
 
+Smartsheet report artifacts can be converted after the main SQL import with
+`npm run report-import -w @gridworks/api -- --dry-run`. Omit `--dry-run` to upsert deterministic
+`[IMPORT REVIEW]` drafts. The converter infers source sheets and column mappings from exported result rows.
+Because the Smartsheet report API does not export query criteria, the import report marks every result with
+`criteria-not-captured`; review filters, sorting, grouping, and summaries before using the report.
+Authenticated report captures produced by `smartsheet-migration\scripts\ui_report_extract.py` are attached to
+the artifact by `gridworks_import.py`. Once `ui_capture.definition` is normalized from the raw panel capture,
+the importer applies captured sources, filters, sort, groups, and summaries and records `criteria-captured`.
+Simple multi-value filters are converted to nested any-match groups. Captured expressions that combine an
+any-of group with other criteria retain that semantics as a nested `(A or B) and C` filter.
+
+After report conversion, run `npm run dashboard-import -w @gridworks/api -- --dry-run`. Omit `--dry-run`
+to create `[IMPORT REVIEW]` dashboards. Linked report and sheet widgets, title text, and layout are converted.
+Charts with a linked report become live report widgets because the API result does not expose chart column ids;
+private images and opaque widgets are listed as gaps rather than fabricated.
+
 ---
 
 ## Groups, search, favorites and folders
@@ -438,8 +454,10 @@ Smartsheet-style proofs: a PDF or image on a row that people mark up and approve
 What Smartsheet users reach for beyond cell edits: approvals, schedules, and a way to connect other tools.
 
 - **Approval requests:** *Row panel → Approvals* (or an automation's *Request an approval* action) emails each approver a signed, expiring link (`/approve/<token>`, default 14 days, max 60), no sign-in needed. The page shows the row, takes Approve or Decline and an optional comment. **Everyone must approve; one decline settles it.** An optional status column on the sheet is kept at Pending / Approved / Declined (a restricted dropdown must have those three choices, otherwise the request is refused with a message saying so). A newer request on the same row replaces any still waiting; requests expire; the requester can cancel. The requester gets an in-app and email notification (`approval` type) when it is settled. Asking is internal-only (`sendUpdateRequest` capability); viewers can see the state.
+- **Who can be asked:** every approver must already be able to view the sheet. A request naming anyone who cannot is refused when it is created (a 400 that lists those addresses), so share the sheet first. If access is removed later, that approver's emailed page shows only that the request exists, not the sheet name, message or row, and their answers are refused in the app and from the link.
 - **Approval order:** a request is either *everyone at once* (the default) or *in the order listed, one at a time*. In sequence mode only the current approver can act; the next approver is emailed after each approval. Anyone else sees "It is not your turn yet".
-- **In-app inbox:** the bell lists approvals waiting on you. Each one opens the approval page (Review) where you read the row and then answer. Nobody can answer blind: the first open of the page (emailed link or in-app) is recorded, and an answer is refused until it is. The sheet, row and message are shown only while you can open the sheet; the check runs on every load. Approvers without sheet access see that a request is waiting and answer from the emailed link.
+- **In-app inbox:** the bell lists approvals waiting on you. Each one opens the approval page (Review) where you read the row and then answer. Nobody can answer blind: the first open of the page (emailed link or in-app) is recorded, and an answer is refused until it is. The sheet, row and message are shown only while you can open the sheet; the check runs on every load and on every answer.
+
 - **Reminders and escalation:** a waiting approver is reminded every 3 days, up to 3 times. After 7 days the requester is told the request is still waiting. The job runs hourly; each reminder is claimed before sending, so a failed send uses up that reminder.
 - **Scheduled automations:** the *On a schedule* trigger runs daily, weekly (chosen weekdays) or monthly (a day, or the last day) at a time in `AUTOMATION_TIMEZONE`, and acts on every row that meets the rule's conditions. An *Alert someone* action becomes **one list per person** instead of one email per row; other actions (change a cell, lock, move, request approval...) apply to each matching row. Each occurrence is claimed once in `automation_runs` (a unique `(rule, occurrence)` key), so two servers or a restart never send it twice; an occurrence missed by up to 24 hours is caught up, older ones are skipped, and occurrences before the rule was enabled are never replayed. At most 500 rows per run.
 - **Approval-decided trigger:** rules can react to a settled approval (approved by everyone, declined by anyone, or either). Messages can use `{{approval}}`, `{{approver}}` and `{{approvalComment}}`. The same loop protection as other rules applies.

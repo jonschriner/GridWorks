@@ -55,7 +55,9 @@ export interface Access {
  * then capped for external users. A user is treated as external if either their sign-in or any
  * share record says so (most restrictive wins).
  */
-export async function effectiveAccess(q: Queryable, user: AuthUser, scope: { workspaceId: string; sheetId?: string }): Promise<Access> {
+export async function effectiveAccess(q: Queryable, user: Pick<AuthUser, 'email' | 'userType' | 'isSystemAdmin'>, scope: { workspaceId: string; sheetId?: string }): Promise<Access> {
+  // System administrators act as owners everywhere, so content left by departed users is never orphaned.
+  if (user.isSystemAdmin && user.userType === 'internal') return { role: 'owner', userType: 'internal' };
   const rows = await q.query<{ role: Role; user_type: UserType }>(
     `SELECT role, user_type FROM access_shares
       WHERE email = $1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > $2)

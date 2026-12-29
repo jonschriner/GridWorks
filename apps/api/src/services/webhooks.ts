@@ -194,7 +194,7 @@ export class WebhookService {
     if (!sheet || (await q.query('SELECT 1 FROM sheets WHERE id = $1 AND deleted_at IS NOT NULL', [sheet.id])).length) return 'The sheet was deleted.';
     const u = (await q.query<{ id: string; email: string; display_name: string; user_type: AuthUser['userType']; issuer: AuthUser['issuer']; deactivated_at: unknown }>('SELECT id, email, display_name, user_type, issuer, deactivated_at FROM users WHERE email = $1', [hook.created_by]))[0];
     if (!u || u.user_type !== 'internal' || u.deactivated_at) return 'The person who created this webhook no longer has access.';
-    const access = await effectiveAccess(q, { id: u.id, email: u.email, displayName: u.display_name, userType: 'internal', issuer: u.issuer }, { workspaceId: sheet.workspaceId, sheetId: sheet.id });
+    const access = await effectiveAccess(q, { email: u.email, userType: 'internal' }, { workspaceId: sheet.workspaceId, sheetId: sheet.id });
     return access.role ? null : 'The person who created this webhook no longer has access to the sheet.';
   }
 

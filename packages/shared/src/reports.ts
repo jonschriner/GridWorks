@@ -220,7 +220,15 @@ export function parseReportDefinition(input: unknown): ParseResult<ReportDefinit
     const f = parseFilterDefinition(input.filter);
     if (!f.ok) return f;
     if (f.value.conditions.length > MAX_FILTER_CONDITIONS) return fail('Too many filter conditions.');
-    if (f.value.conditions.some((c) => !known.has(c.columnId))) return fail('The filter refers to an unknown column.');
+    const columnIds: string[] = [];
+    const collect = (items: typeof f.value.conditions) => {
+      for (const item of items) {
+        if ('conditions' in item) collect(item.conditions);
+        else columnIds.push(item.columnId);
+      }
+    };
+    collect(f.value.conditions);
+    if (columnIds.some((id) => !known.has(id))) return fail('The filter refers to an unknown column.');
     filter = { ...f.value, showParents: false };
   }
   const sort = parseSortKeys(input.sort, 'sort', MAX_SORT_KEYS, known);

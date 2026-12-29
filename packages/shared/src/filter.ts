@@ -65,14 +65,17 @@ export interface FilterCondition {
   /** Upper bound for "between". */
   value2?: string | number;
 }
-
-export interface FilterDefinition {
-  /** "all" = AND, "any" = OR. */
+export interface FilterGroup {
   match: 'all' | 'any';
-  conditions: FilterCondition[];
+  conditions: FilterItem[];
+}
+export type FilterItem = FilterCondition | FilterGroup;
+
+export interface FilterDefinition extends FilterGroup {
   /** Keep the ancestors of matching rows visible (Smartsheet's "Show parent rows of matches"). */
   showParents: boolean;
 }
+export const isFilterGroup = (item: FilterItem): item is FilterGroup => Array.isArray((item as FilterGroup).conditions);
 
 export interface SavedFilter {
   id: string;
@@ -360,10 +363,44 @@ export interface FilterResult<T> {
 /** Conditions that refer to an existing column and have all their operands. */
 export function usableConditions(def: FilterDefinition, columns: readonly Pick<Column, 'id' | 'type' | 'options'>[]): FilterCondition[] {
   const byId = new Map(columns.map((c) => [c.id, c]));
-  return def.conditions.filter((c) => {
+  const flatten = (items: readonly FilterItem[]): FilterCondition[] => items.reduce<FilterCondition[]>((out, item) => {
+    if (isFilterGroup(item)) out.push(...flatten(item.conditions));
+    else out.push(item);
+    return out;
+  }, []);
+  return flatten(def.conditions).filter((c) => {
     const col = byId.get(c.columnId);
     return col !== undefined && isConditionComplete(c, columnKind(col));
   });
+}
+
+export function filterColumnIds(def: FilterDefinition): string[] {
+  const visit = (items: readonly FilterItem[]): string[] =>
+    items.flatMap((item) => isFilterGroup(item) ? visit(item.conditions) : [item.columnId]);
+  return visit(def.conditions);
+}
+
+export function pruneFilterColumns(def: FilterDefinition, keep: (id: string) => boolean): FilterDefinition | null {
+  const visit = (items: readonly FilterItem[]): FilterItem[] => items.reduce<FilterItem[]>((out, item) => {
+    if (!isFilterGroup(item)) {
+      if (keep(item.columnId)) out.push(item);
+      return out;
+    }
+    const conditions = visit(item.conditions);
+    if (conditions.length) out.push({ ...item, conditions });
+    return out;
+  }, []);
+  const conditions = visit(def.conditions);
+  return conditions.length ? { ...def, conditions } : null;
+}
+
+function usableNode(item: FilterItem, byId: Map<string, Pick<Column, 'id' | 'type' | 'options'>>): FilterItem | null {
+  if (!isFilterGroup(item)) {
+    const col = byId.get(item.columnId);
+    return col && isConditionComplete(item, columnKind(col)) ? item : null;
+  }
+  const conditions = item.conditions.map((child) => usableNode(child, byId)).filter((child): child is FilterItem => child !== null);
+  return conditions.length ? { ...item, conditions } : null;
 }
 
 /**
@@ -376,14 +413,18 @@ export function applyFilter<T extends FilterableRow>(
   def: FilterDefinition | null,
   ctx: FilterContext,
 ): FilterResult<T> {
-  const conditions = def ? usableConditions(def, columns) : [];
-  if (!def || conditions.length === 0) return { rows: [...rows], matchIds: new Set(rows.map((r) => r.id)), active: false };
+  if (!def) return { rows: [...rows], matchIds: new Set(rows.map((r) => r.id)), active: false };
 
   const byId = new Map(columns.map((c) => [c.id, c]));
+  const root = usableNode(def, byId);
+  if (!root) return { rows: [...rows], matchIds: new Set(rows.map((r) => r.id)), active: false };
   const test = (row: T, c: FilterCondition) => matchesCondition(byId.get(c.columnId)!, row.values[c.columnId], c, ctx);
+  const matches = (row: T, item: FilterItem): boolean => isFilterGroup(item)
+    ? (item.match === 'any' ? item.conditions.some((child) => matches(row, child)) : item.conditions.every((child) => matches(row, child)))
+    : test(row, item);
   const matchIds = new Set<string>();
   for (const row of rows) {
-    if (def.match === 'any' ? conditions.some((c) => test(row, c)) : conditions.every((c) => test(row, c))) matchIds.add(row.id);
+    if (matches(row, root)) matchIds.add(row.id);
   }
 
   const keep = new Set(matchIds);
@@ -416,6 +457,8 @@ function operand(v: unknown, name: string): ParseResult<string | number | undefi
 }
 
 /** Validate untrusted input (API body, localStorage) and return a normalised definition. */
+const MAX_FILTER_DEPTH = 5;
+
 export function parseFilterDefinition(input: unknown): ParseResult<FilterDefinition> {
   if (typeof input !== 'object' || input === null || Array.isArray(input)) return { ok: false, error: 'Filter definition must be an object.' };
   const o = input as Record<string, unknown>;
@@ -425,10 +468,23 @@ export function parseFilterDefinition(input: unknown): ParseResult<FilterDefinit
   if (typeof showParents !== 'boolean') return { ok: false, error: 'showParents must be true or false.' };
   if (!Array.isArray(o.conditions)) return { ok: false, error: 'conditions must be an array.' };
   if (o.conditions.length > MAX_FILTER_CONDITIONS) return { ok: false, error: `A filter can have at most ${MAX_FILTER_CONDITIONS} conditions.` };
-  const conditions: FilterCondition[] = [];
-  for (const raw of o.conditions) {
-    if (typeof raw !== 'object' || raw === null) return { ok: false, error: 'Each condition must be an object.' };
+  let conditionCount = 0;
+  const parseItem = (raw: unknown, depth: number): ParseResult<FilterItem> => {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return { ok: false, error: 'Each condition must be an object.' };
     const c = raw as Record<string, unknown>;
+    if (Array.isArray(c.conditions)) {
+      if (depth >= MAX_FILTER_DEPTH) return { ok: false, error: `Filter groups can be nested at most ${MAX_FILTER_DEPTH} levels.` };
+      const match = c.match ?? 'all';
+      if (match !== 'all' && match !== 'any') return { ok: false, error: 'Group match must be "all" or "any".' };
+      const children: FilterItem[] = [];
+      for (const child of c.conditions) {
+        const parsed = parseItem(child, depth + 1);
+        if (!parsed.ok) return parsed;
+        children.push(parsed.value);
+      }
+      return { ok: true, value: { match, conditions: children } };
+    }
+    conditionCount++;
     if (typeof c.columnId !== 'string' || !c.columnId || c.columnId.length > 100) return { ok: false, error: 'Each condition needs a columnId.' };
     if (!isOperator(c.operator)) return { ok: false, error: `Unknown operator "${String(c.operator)}".` };
     const value = operand(c.value, 'value');
@@ -438,7 +494,14 @@ export function parseFilterDefinition(input: unknown): ParseResult<FilterDefinit
     const cond: FilterCondition = { columnId: c.columnId, operator: c.operator };
     if (value.value !== undefined) cond.value = value.value;
     if (value2.value !== undefined) cond.value2 = value2.value;
-    conditions.push(cond);
+    return { ok: true, value: cond };
+  };
+  const conditions: FilterItem[] = [];
+  for (const raw of o.conditions) {
+    const parsed = parseItem(raw, 0);
+    if (!parsed.ok) return parsed;
+    conditions.push(parsed.value);
   }
+  if (conditionCount > MAX_FILTER_CONDITIONS) return { ok: false, error: `A filter can have at most ${MAX_FILTER_CONDITIONS} conditions.` };
   return { ok: true, value: { match, showParents, conditions } };
 }

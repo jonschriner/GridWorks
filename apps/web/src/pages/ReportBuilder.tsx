@@ -8,6 +8,7 @@ import {
   roleRank,
   suggestReportColumns,
   usableConditions,
+  pruneFilterColumns,
   type AggFn,
   type CfRuleDefinition,
   type FilterDefinition,
@@ -107,7 +108,7 @@ export function ReportBuilder({ initial }: Props) {
       sort: def.sort.filter((k) => k.columnId !== id),
       group: def.group.filter((k) => k.columnId !== id),
       summaries: Object.fromEntries(Object.entries(def.summaries).filter(([k]) => k !== id)),
-      filter: def.filter ? { ...def.filter, conditions: def.filter.conditions.filter((c) => c.columnId !== id) } : null,
+      filter: def.filter ? pruneFilterColumns(def.filter, (columnId) => columnId !== id) : null,
       cfRules: def.cfRules.filter((r) => !JSON.stringify(r).includes(`"${id}"`)),
     });
   const editColumn = (id: string, next: Partial<ReportColumn>) => patch({ columns: def.columns.map((c) => (c.id === id ? { ...c, ...next } : c)) });

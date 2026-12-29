@@ -60,7 +60,7 @@ export async function visibleSheets(q: Queryable, user: AuthUser, sources: reado
     // Same rule as effectiveAccess(): only shares on this sheet or its workspace count, externals are capped.
     const relevant = shares.filter((x) => x.sheet_id === s.id || x.workspace_id === s.workspace_id);
     const userType: UserType = user.userType === 'external' || relevant.some((x) => x.user_type === 'external') ? 'external' : 'internal';
-    const role = capRole(maxRole(...relevant.map((x) => x.role)), userType);
+    const role = user.isSystemAdmin && userType === 'internal' ? 'owner' : capRole(maxRole(...relevant.map((x) => x.role)), userType);
     if (role) out.push({ id: s.id, workspaceId: s.workspace_id, name: s.name, workspaceName: s.workspace_name, role, userType });
   }
   return out.sort((a, b) => a.workspaceName.localeCompare(b.workspaceName) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
