@@ -362,6 +362,6 @@ describe('parseFilterDefinition', () => {
     assert.equal(cond({ columnId: 'a', operator: 'is', value: Infinity }), false);
     assert.equal(cond({ columnId: 'a', operator: 'is', value: 'x'.repeat(501) }), false);
     assert.equal(cond(7), false);
-    assert.equal(parseFilterDefinition({ conditions: Array.from({ length: 26 }, () => ({ columnId: 'a', operator: 'isBlank' })) }).ok, false);
+    assert.equal(parseFilterDefinition({ conditions: Array.from({ length: 101 }, () => ({ columnId: 'a', operator: 'isBlank' })) }).ok, false);
   });
 });

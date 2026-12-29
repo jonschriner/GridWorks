@@ -96,7 +96,7 @@ export interface FilterContext {
   contactNames?: ReadonlyMap<string, string | null>;
 }
 
-export const MAX_FILTER_CONDITIONS = 25;
+export const MAX_FILTER_CONDITIONS = 100;
 const MAX_TEXT = 500;
 const MAX_DAYS = 3650;
 

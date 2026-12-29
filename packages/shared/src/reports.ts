@@ -79,7 +79,7 @@ export interface ReportResult {
 }
 
 export const MAX_REPORT_ROWS = 10_000;
-export const MAX_REPORT_COLUMNS = 60;
+export const MAX_REPORT_COLUMNS = 400;
 export const MAX_REPORT_SOURCES = 500;
 export const MAX_REPORT_ALIASES = 10;
 export const MAX_REPORT_RULES = 50;

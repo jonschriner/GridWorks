@@ -61,4 +61,12 @@ importer applies normalized captured sources, filters, sort, group, and summarie
 `criteria-not-captured` warning with `criteria-captured`. Capture normalization still requires review against
 the raw panel text. Simple multi-value filters and compound expressions (`(A or B) and C`) now convert to nested GridWorks
 filter groups. `FilterDialog` displays imported groups and permits adding/removing groups; raw captures remain
-available for review. Native chart reconstruction remains outstanding.
+available for review. Native chart reconstruction remains outstanding. Report columns that no source sheet has
+are kept empty, and columns used only by captured criteria are added as visible columns.
+
+`smartsheet-migration\scripts\report_definitions.py` reads each report's filters, grouping, summaries, sort and
+source scope from Smartsheet's public API (token from `SMARTSHEET_TOKEN` or a hidden prompt). When a report has
+that `api_definition`, the importer uses it instead of the UI capture, takes sources from the reported scope,
+and fails the report with `criteria-invalid` for anything GridWorks cannot express (for example "is a number").
+Multi-value filters expand to one condition per value, so the filter limit is now 100 conditions (was 25).
+Reports (was 60) and file imports (was 200) now allow 400 columns, Smartsheet's per-sheet maximum.

@@ -12,7 +12,7 @@ export type ImportCell = string | number | boolean | null;
 export type ImportColumnType = Exclude<ColumnType, 'formula'>;
 
 export const MAX_IMPORT_ROWS = 50_000;
-export const MAX_IMPORT_COLUMNS = 200;
+export const MAX_IMPORT_COLUMNS = 400;
 export const MAX_IMPORT_CELLS = 2_000_000;
 export const MAX_DROPDOWN_CHOICES = 50;
 

@@ -1,6 +1,7 @@
-import { parseReportDefinition, type AggFn, type Column, type ColumnOptions, type FilterCondition, type FilterItem, type FilterOperator, type ReportDefinition } from '@gridworks/shared';
+import { normName, parseReportDefinition, suggestReportColumns, type AggFn, type Column, type ColumnOptions, type FilterCondition, type FilterItem, type FilterOperator, type ReportDefinition } from '@gridworks/shared';
 import { toJson, type Db, type Queryable } from '../db/index.js';
 import { uuid5 } from './cfImport.js';
+import { convertApiDefinition, type ApiColumnResolver } from './reportDefinitionApi.js';
 import { loadColumns } from './sheetData.js';
 
 const text = (value: unknown) => typeof value === 'string' ? value.trim() : '';
@@ -21,7 +22,8 @@ export type ReportImportFailure =
   | 'criteria-invalid';
 
 export interface ReportImportGap {
-  code: 'criteria-not-captured' | 'criteria-captured' | 'hidden-columns' | 'inferred-source-sheets' | 'inferred-column-aliases';
+  code: 'criteria-not-captured' | 'criteria-captured' | 'hidden-columns' | 'inferred-source-sheets' | 'inferred-column-aliases'
+    | 'columns-not-on-sources' | 'added-criteria-columns';
   message: string;
   count?: number;
 }
@@ -43,13 +45,53 @@ const AGGREGATE_MAP = new Map<string, AggFn>([
   ['checked', 'checked'], ['unchecked', 'unchecked'],
 ]);
 
-function capturedDefinition(payload: unknown, columns: ReportDefinition['columns'], allSheets: readonly ImportedReportSheet[]) {
+type ReportColumns = ReportDefinition['columns'];
+
+/** Criteria can name columns the report does not display; those are appended to `columns`. */
+function columnResolver(columns: ReportColumns, sourceSheets: readonly ImportedReportSheet[]) {
+  const available = suggestReportColumns(sourceSheets);
+  return (value: unknown) => {
+    const name = normName(text(value));
+    const shown = columns.find((c) => normName(c.name) === name)
+      ?? columns.find((c) => c.aliases.some((alias) => normName(alias) === name));
+    if (shown) return shown.id;
+    const found = available.find((c) => normName(c.name) === name);
+    if (!found) return undefined;
+    const id = `column-${columns.length}`;
+    columns.push({ id, name: found.name, type: found.type, options: found.options, source: 'column', aliases: [] });
+    return id;
+  };
+}
+
+/** Resolves the API's column references (by title, primary flag or system type) to report columns. */
+function apiColumnResolver(columns: ReportColumns, sourceSheets: readonly ImportedReportSheet[]): ApiColumnResolver {
+  const resolveName = columnResolver(columns, sourceSheets);
+  const sheetColumns = sourceSheets.flatMap((sheet) => sheet.columns);
+  const systemTypes: Record<string, Column['type']> = {
+    CREATED_BY: 'createdBy', CREATED_DATE: 'createdAt', MODIFIED_BY: 'modifiedBy', MODIFIED_DATE: 'modifiedAt', AUTO_NUMBER: 'autoNumber',
+  };
+  return (ref) => {
+    if (ref.sheetNameColumn) {
+      let shown = columns.find((c) => c.source === 'sheet');
+      if (!shown) columns.push(shown = { id: `column-${columns.length}`, name: 'Sheet Name', type: 'text', options: {}, source: 'sheet', aliases: [] });
+      return shown;
+    }
+    let names: string[] = ref.title ? [ref.title] : [];
+    if (ref.primary) names = sheetColumns.filter((c) => c.isPrimary).map((c) => c.name);
+    else if (!names.length && ref.systemColumnType) names = sheetColumns.filter((c) => c.type === systemTypes[ref.systemColumnType!]).map((c) => c.name);
+    const normalized = new Set(names.map(normName));
+    const shown = columns.find((c) => [c.name, ...c.aliases].some((n) => normalized.has(normName(n))));
+    const id = shown?.id ?? (names.length ? resolveName(names[0]) : undefined);
+    return columns.find((c) => c.id === id);
+  };
+}
+
+function capturedDefinition(payload: unknown, columns: ReportColumns, sourceSheets: readonly ImportedReportSheet[], allSheets: readonly ImportedReportSheet[]) {
   const capture = object(object(payload)?.ui_capture);
   const raw = object(capture?.definition);
   if (!raw) return { errors: [] as string[], applied: false, definition: {} as Partial<ReportDefinition> };
   const errors: string[] = [];
-  const columnByName = new Map(columns.map((column) => [column.name.trim().toLowerCase(), column.id]));
-  const resolveColumn = (value: unknown) => columnByName.get(text(value).toLowerCase());
+  const resolveColumn = columnResolver(columns, sourceSheets);
   const definition: Partial<ReportDefinition> = {};
   const sourceIds = list(raw.sourceSheetIds).map(idText).filter(Boolean);
   if (sourceIds.length) {
@@ -60,9 +102,9 @@ function capturedDefinition(payload: unknown, columns: ReportDefinition['columns
   const filter = object(raw.filter);
   if (filter) {
     const conditions = list(filter.conditions).map(object).filter((c): c is Record<string, unknown> => !!c).flatMap((condition) => {
-      const columnId = resolveColumn(condition.column);
       const operator = FILTER_OPERATOR_MAP.get(text(condition.operator).toLowerCase());
       const rawValue = text(condition.value);
+      const columnId = resolveColumn(condition.column);
       if (/selected$/i.test(rawValue)) {
         errors.push(`Captured value for "${text(condition.column)}" was not expanded (${rawValue}).`);
         return [];
@@ -72,6 +114,12 @@ function capturedDefinition(payload: unknown, columns: ReportDefinition['columns
         return [];
       }
       const item: FilterCondition = { columnId, operator };
+      // "Blank" in Smartsheet's value picker means empty, unless the column really has that choice.
+      const choices = columns.find((c) => c.id === columnId)?.options.choices ?? [];
+      if ((operator === 'is' || operator === 'isNot') && /^blank$/i.test(rawValue) && !choices.some((c) => /^blank$/i.test(c))) {
+        item.operator = operator === 'is' ? 'isBlank' : 'isNotBlank';
+        return [item];
+      }
       if (typeof condition.value === 'string' || typeof condition.value === 'number') item.value = condition.value;
       if (typeof condition.value2 === 'string' || typeof condition.value2 === 'number') item.value2 = condition.value2;
       return [item];
@@ -79,7 +127,7 @@ function capturedDefinition(payload: unknown, columns: ReportDefinition['columns
     const items: FilterItem[] = [];
     const byMembership = new Map<string, FilterCondition[]>();
     for (const condition of conditions) {
-      if (condition.operator === 'is') {
+      if (condition.operator === 'is' || condition.operator === 'isBlank') {
         const group = byMembership.get(condition.columnId) ?? [];
         group.push(condition);
         byMembership.set(condition.columnId, group);
@@ -170,20 +218,28 @@ export function convertSmartsheetReport(payload: unknown, sheets: readonly Impor
   const rawColumns = list(source.columns).map(object).filter((c): c is Record<string, unknown> => !!c);
   if (!rawColumns.length) return { failures: [{ code: 'missing-columns', message: 'The source report has no columns.' }] };
   const rows = list(source.rows).map(object).filter((r): r is Record<string, unknown> => !!r);
-  const sourceIds = [...new Set(rows.map((r) => idText(r.sheetId)).filter(Boolean))];
-  if (!sourceIds.length) return { failures: [{ code: 'missing-source-sheets', message: 'No source sheet ids could be inferred from report rows.' }] };
+  const rowSheetIds = [...new Set(rows.map((r) => idText(r.sheetId)).filter(Boolean))];
+  const api = object(source.api_definition);
+  const scope = list(api?.scope).map(object).filter((s): s is Record<string, unknown> => !!s);
+  const scopeSheetIds = scope.filter((s) => s.assetType === 'sheet').map((s) => idText(s.assetId));
+  const scopeWorkspaceIds = scope.filter((s) => s.assetType === 'workspace').map((s) => uuid5(`workspace:${idText(s.assetId)}`));
+  if (!scope.length && !rowSheetIds.length) return { failures: [{ code: 'missing-source-sheets', message: 'No source sheet ids could be inferred from report rows.' }] };
 
   const bySourceId = new Map(sheets.map((s) => [s.sourceId, s]));
-  const missing = sourceIds.filter((id) => !bySourceId.has(id));
+  const missing = [
+    ...[...new Set([...scopeSheetIds, ...rowSheetIds])].filter((id) => !bySourceId.has(id)).map((id) => `sheet ${id}`),
+    ...scopeWorkspaceIds.filter((id) => !sheets.some((s) => s.workspaceId === id)).map((id) => `workspace ${id}`),
+  ];
   if (missing.length) return {
-    failures: missing.map((id) => ({ code: 'source-sheet-not-imported', message: `Source sheet ${id} is unavailable in GridWorks.` })),
+    failures: missing.map((id) => ({ code: 'source-sheet-not-imported', message: `Source ${id} is unavailable in GridWorks.` })),
   };
-  const sourceSheets = sourceIds.map((id) => bySourceId.get(id)!);
-  if (new Set(sourceSheets.map((s) => s.workspaceId)).size > 1) {
-    // The report can still read sheets across workspaces; it only needs a destination workspace from the artifact.
-  }
+  // The API scope is authoritative; without it, sources are the sheets that contributed rows.
+  const sourceSheets = scope.length
+    ? [...new Set([...scopeSheetIds.map((id) => bySourceId.get(id)!), ...sheets.filter((s) => scopeWorkspaceIds.includes(s.workspaceId))])]
+    : rowSheetIds.map((id) => bySourceId.get(id)!);
 
-  const reportColumns = [];
+  const reportColumns: ReportDefinition['columns'] = [];
+  let absentColumns = 0;
   const failures: ReportConversionResult['failures'] = [];
   for (const [index, rawColumn] of rawColumns.entries()) {
     const virtualId = idText(rawColumn.virtualId);
@@ -198,6 +254,8 @@ export function convertSmartsheetReport(payload: unknown, sheets: readonly Impor
         const sourceColumnId = uuid5(`column:${sourceId}:${idText(rawCell.columnId)}`);
         const column = sheet.columns.find((c) => c.id === sourceColumnId) ?? sheet.columns.find((c) => c.name === title);
         if (!column) {
+          // Smartsheet omits columnId when this sheet has no such column.
+          if (rawCell.columnId === undefined) continue;
           failures.push({ code: 'column-not-mapped', message: `Report column "${title}" does not map to a source column on sheet ${sourceId}.` });
           continue;
         }
@@ -206,7 +264,28 @@ export function convertSmartsheetReport(payload: unknown, sheets: readonly Impor
       }
     }
     const mapped = [...mappedNames.values()];
+    // A report with no result rows has no cells to map from, so match its columns by name.
+    if (!mapped.length && scope.length && !rows.length) {
+      for (const sheet of sourceSheets) {
+        const column = sheet.columns.find((c) => (rawColumn.primary === true ? c.isPrimary : normName(c.name) === normName(title)));
+        if (column) mapped.push({ sourceColumn: column, sheets: 1 });
+      }
+    }
     if (!mapped.length) {
+      const cells = rows.flatMap((row) => list(row.cells).map(object)).filter((c) => idText(c?.virtualColumnId) === virtualId);
+      if (cells.length ? cells.every((c) => c?.columnId === undefined) : scope.length && !rows.length) {
+        absentColumns++;
+        reportColumns.push({
+          id: `column-${index}`,
+          name: title,
+          type: smartsheetType(rawColumn.type) ?? 'text',
+          options: {},
+          source: 'column',
+          aliases: [],
+          ...(typeof rawColumn.width === 'number' ? { width: rawColumn.width } : {}),
+        });
+        continue;
+      }
       failures.push({ code: 'column-not-mapped', message: `Report column "${title}" could not be mapped to any source column.` });
       continue;
     }
@@ -236,7 +315,9 @@ export function convertSmartsheetReport(payload: unknown, sheets: readonly Impor
   if (failures.length || reportColumns.length !== rawColumns.length) return { failures };
 
   const definition: ReportDefinition = {
-    sources: sourceSheets.map((s) => ({ type: 'sheet', id: s.id })),
+    sources: scope.length
+      ? [...scopeSheetIds.map((id) => ({ type: 'sheet' as const, id: bySourceId.get(id)!.id })), ...scopeWorkspaceIds.map((id) => ({ type: 'workspace' as const, id }))]
+      : sourceSheets.map((s) => ({ type: 'sheet' as const, id: s.id })),
     columns: reportColumns,
     filter: null,
     sort: [],
@@ -244,7 +325,11 @@ export function convertSmartsheetReport(payload: unknown, sheets: readonly Impor
     summaries: {},
     cfRules: [],
   };
-  const captured = capturedDefinition(payload, reportColumns, sheets);
+  // The API definition is exact; the UI capture is only a fallback.
+  const fromApi = object(api?.definition);
+  const captured = fromApi
+    ? { ...convertApiDefinition(fromApi, apiColumnResolver(reportColumns, sourceSheets)), applied: true }
+    : capturedDefinition(payload, reportColumns, sourceSheets, sheets);
   if (captured.errors.length) {
     return { failures: captured.errors.map((message) => ({ code: 'criteria-invalid' as const, message })) };
   }
@@ -254,17 +339,20 @@ export function convertSmartsheetReport(payload: unknown, sheets: readonly Impor
   const gaps: ReportImportGap[] = [
     ...(captured.applied ? [{
       code: 'criteria-captured' as const,
-      message: 'Filter, sort, group, or summary criteria were supplied by the authenticated UI capture.',
+      message: `Filter, sort, group, or summary criteria were supplied by the ${fromApi ? 'Smartsheet report definition' : 'authenticated UI capture'}.`,
     }] : [{
       code: 'criteria-not-captured' as const,
       message: 'The API export contains report results but not the filter/query criteria. Review and add the source filters before relying on this report.',
     }]),
-    {
-      code: 'inferred-source-sheets',
+    ...(scope.length ? [] : [{
+      code: 'inferred-source-sheets' as const,
       message: 'Source sheets were inferred from rows present in the exported result.',
       count: sourceSheets.length,
-    },
+    }]),
   ];
+  if (absentColumns) gaps.push({ code: 'columns-not-on-sources', message: 'No source sheet has these report columns, so they are empty.', count: absentColumns });
+  const added = reportColumns.length - rawColumns.length;
+  if (added) gaps.push({ code: 'added-criteria-columns', message: 'Columns used only by the captured criteria were added as visible report columns.', count: added });
   const hidden = rawColumns.filter((c) => c.hidden === true).length;
   if (hidden) gaps.push({ code: 'hidden-columns', message: 'Hidden report columns are included because GridWorks reports do not yet store hidden report-column state.', count: hidden });
   if (reportColumns.some((c) => c.aliases.length)) {
@@ -307,8 +395,19 @@ export interface ReportImportSummary {
   }[];
 }
 
-async function importedSheets(db: Queryable, sourceIds: string[]): Promise<ImportedReportSheet[]> {
+async function importedSheets(db: Queryable, sourceIds: string[], workspaceSourceIds: string[]): Promise<ImportedReportSheet[]> {
   const out: ImportedReportSheet[] = [];
+  // Sheets reached only through a workspace scope have no known Smartsheet id.
+  for (const workspaceSourceId of workspaceSourceIds) {
+    const found = await db.query<{ id: string; workspace_id: string; name: string }>(
+      'SELECT id, workspace_id, name FROM sheets WHERE workspace_id = $1 AND deleted_at IS NULL ORDER BY name, id',
+      [uuid5(`workspace:${workspaceSourceId}`)],
+    );
+    for (const sheet of found) {
+      const sourceId = sourceIds.find((s) => uuid5(`sheet:${s}`) === sheet.id) ?? '';
+      if (!sourceId) out.push({ sourceId, id: sheet.id, workspaceId: sheet.workspace_id, name: sheet.name, columns: await loadColumns(db, sheet.id) });
+    }
+  }
   for (const sourceId of sourceIds) {
     const id = uuid5(`sheet:${sourceId}`);
     const [sheet] = await db.query<{ id: string; workspace_id: string; name: string }>(
@@ -332,9 +431,11 @@ export async function importReports(db: Db, options: { dryRun?: boolean; artifac
     options.artifactId ? [options.artifactId] : [],
   );
   summary.artifacts = artifacts.length;
-  const sourceIds = [...new Set(artifacts.flatMap((artifact) => list(object(artifact.payload)?.rows).map(object)
-    .map((row) => idText(row?.sheetId)).filter(Boolean)))];
-  const sheets = await importedSheets(db, sourceIds);
+  const scopes = artifacts.flatMap((artifact) => list(object(object(artifact.payload)?.api_definition)?.scope).map(object));
+  const scopeIds = (type: string) => scopes.filter((s) => s?.assetType === type).map((s) => idText(s?.assetId));
+  const sourceIds = [...new Set([...artifacts.flatMap((artifact) => list(object(artifact.payload)?.rows).map(object)
+    .map((row) => idText(row?.sheetId))), ...scopeIds('sheet')].filter(Boolean))];
+  const sheets = await importedSheets(db, sourceIds, [...new Set(scopeIds('workspace'))]);
   for (const artifact of artifacts) {
     const result = convertSmartsheetReport(artifact.payload, sheets);
     for (const failure of result.failures) summary.failures[failure.code] = (summary.failures[failure.code] ?? 0) + 1;
