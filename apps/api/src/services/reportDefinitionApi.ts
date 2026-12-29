@@ -35,6 +35,11 @@ const PER_VALUE: Record<string, ['any' | 'all', 'is' | 'isNot']> = {
 
 const AGGREGATES: Record<string, AggFn> = { SUM: 'sum', AVG: 'avg', MIN: 'min', MAX: 'max', COUNT: 'count' };
 
+/** Negated date operators match everything else, including blank dates. */
+const NEGATED_DATE: Record<string, FilterOperator[]> = {
+  NOT_TODAY: ['isBlank', 'past', 'future'], NOT_PAST: ['isBlank', 'today', 'future'], NOT_FUTURE: ['isBlank', 'past', 'today'],
+};
+
 type Json = Record<string, unknown>;
 const objects = (value: unknown) => (Array.isArray(value) ? value.filter((v): v is Json => !!v && typeof v === 'object') : []);
 const combine = (match: 'any' | 'all', items: FilterItem[]): FilterItem => (items.length === 1 ? items[0] : { match, conditions: items });
@@ -93,6 +98,7 @@ export function convertApiDefinition(raw: unknown, resolve: ApiColumnResolver) {
     if (name === 'GREATER_THAN_OR_EQUAL') return combine('any', [leaf(after, values[0]), leaf('is', values[0])]);
     if (name === 'LESS_THAN_OR_EQUAL') return combine('any', [leaf(before, values[0]), leaf('is', values[0])]);
     if (name === 'NOT_BETWEEN') return combine('any', [leaf(before, values[0]), leaf(after, values[1])]);
+    if (name in NEGATED_DATE) return combine('any', NEGATED_DATE[name].map((operator) => leaf(operator)));
     if (name in SIMPLE) return leaf(SIMPLE[name], values[0], values[1]);
     errors.push(`Operator ${name} on column "${target.name}" is not supported.`);
     return null;

@@ -145,6 +145,7 @@ describe('Smartsheet report import', () => {
       api_definition: { definition: { filters: { operator: 'AND', criteria: [
         { column: { title: 'PM', type: 'CONTACT_LIST' }, operator: 'HAS_ANY_OF', values: [{ objectType: 'CURRENT_USER' }] },
         { column: { title: 'Signed', type: 'DATE' }, operator: 'IS_DATE', values: [] },
+        { column: { title: 'Signed', type: 'DATE' }, operator: 'NOT_PAST', values: [] },
       ] } } },
     }, [{
       sourceId, id: uuid5(`sheet:${sourceId}`), workspaceId: 'workspace', name: 'Tracker',
@@ -157,6 +158,7 @@ describe('Smartsheet report import', () => {
     assert.equal(result.report?.definition.columns[2].type, 'contact');
     assert.deepEqual(result.report?.definition.filter?.conditions, [
       { columnId: 'column-2', operator: 'isMe' }, { columnId: 'column-3', operator: 'isNotBlank' },
+      { match: 'any', conditions: ['isBlank', 'today', 'future'].map((operator) => ({ columnId: 'column-3', operator })) },
     ]);
   });
 
