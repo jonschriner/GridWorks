@@ -77,3 +77,16 @@ test('detects routing-table groups of near-identical rules', () => {
   assert.ok(['A', 'B', 'C'].every((v) => groups[0].variants.includes(v)));
   assert.deepEqual(summarize(rules), { total: 4, converted: 1, partial: 3, unconvertible: 0 });
 });
+
+test('uses API alert details: emails, mapped columns, subject and message', () => {
+  const api = { kind: 'notify', emails: ['a@x.com'], recipientColumnIds: ['c3', 'gone'], subject: 'Hi {{c:c1}}', message: 'Due {{c:c2}} {{c:gone}}', includeAll: false, includedColumnIds: ['c1', 'gone'] };
+  const r = convertWorkflow(capturedWorkflows([{ ...wf('When rows are added', 'Alert someone', "Contacts in 'Owner'"), api }])[0], columns);
+  assert.deepEqual(r.definition?.actions[0], {
+    type: 'notify',
+    recipients: [{ type: 'email', email: 'a@x.com' }, { type: 'column', columnId: 'c3' }],
+    subject: 'Hi {{c:c1}}',
+    message: 'Due {{c:c2}} ',
+    includeColumnIds: ['c1'],
+  });
+  assert.deepEqual(r.gaps, []);
+});

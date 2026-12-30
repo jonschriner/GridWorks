@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Db } from './db/index.js';
+import { bool, iso, toJson } from './db/index.js';
 import { loadColumns } from './services/sheetData.js';
 import { insertRule } from './services/automation/store.js';
 import { capturedWorkflows, convertWorkflow, findRoutingGroups, summarize, type ConvertedWorkflow, type ImportSummary, type RoutingGroup } from './automation-import.js';
@@ -10,13 +11,15 @@ export interface ImportOptions {
   /** Rule owner; defaults to each sheet's creator. */
   owner?: string;
   dryRun?: boolean;
+  /** Refresh existing rules that are still disabled and have never been edited. */
+  update?: boolean;
 }
 
 export interface SheetImportReport {
   sheetId: string;
   sheetName: string;
   summary: ImportSummary;
-  rules: (Omit<ConvertedWorkflow, 'definition' | 'signature' | 'slots'> & { created: boolean; skippedReason?: string })[];
+  rules: (Omit<ConvertedWorkflow, 'definition' | 'signature' | 'slots'> & { created: boolean; updated?: boolean; skippedReason?: string })[];
   routingGroups: RoutingGroup[];
 }
 
@@ -46,7 +49,7 @@ export async function importWorkflowArtifacts(db: Db, opts: ImportOptions = {}):
   for (const art of artifacts) {
     const payload = typeof art.payload === 'string' ? (JSON.parse(art.payload) as unknown) : art.payload;
     const columns = await loadColumns(db, art.sheet_id);
-    const existing = new Set((await db.query<{ name: string }>('SELECT name FROM automation_rules WHERE sheet_id = $1', [art.sheet_id])).map((r) => r.name));
+    const existing = new Map((await db.query<{ id: string; name: string; enabled: unknown; created_at: unknown; updated_at: unknown }>('SELECT id, name, enabled, created_at, updated_at FROM automation_rules WHERE sheet_id = $1', [art.sheet_id])).map((r) => [r.name, r]));
     const converted = capturedWorkflows(payload).map((w) => convertWorkflow(w, columns));
     const taken = new Map<string, number>();
     const rules: SheetImportReport['rules'] = [];
@@ -59,7 +62,12 @@ export async function importWorkflowArtifacts(db: Db, opts: ImportOptions = {}):
       if (!definition) {
         rules.push({ ...rest, name, created: false, skippedReason: 'Unconvertible; see dropped.' });
       } else if (existing.has(name)) {
-        rules.push({ ...rest, name, created: false, skippedReason: 'A rule with this name already exists on the sheet.' });
+        const old = existing.get(name)!;
+        const untouched = !bool(old.enabled) && iso(old.created_at) === iso(old.updated_at);
+        if (opts.update && untouched) {
+          if (!opts.dryRun) await db.query('UPDATE automation_rules SET definition = $2::jsonb, updated_at = created_at WHERE id = $1', [old.id, toJson(definition)]);
+          rules.push({ ...rest, name, created: false, updated: !opts.dryRun });
+        } else rules.push({ ...rest, name, created: false, skippedReason: opts.update ? 'Already edited or enabled; left alone.' : 'A rule with this name already exists on the sheet.' });
       } else {
         if (!opts.dryRun) await insertRule(db, { sheetId: art.sheet_id, name, enabled: false, definition, owner: opts.owner ?? art.created_by }, new Date().toISOString());
         created++;

@@ -8,6 +8,18 @@ export interface CapturedWorkflow {
   trigger: string;
   actions: string;
   recipients: string;
+  /** Alert / update-request parameters from the Smartsheet API, with column ids already mapped to GridWorks ids. */
+  api?: ApiDetail;
+}
+
+export interface ApiDetail {
+  kind: 'notify' | 'update_request';
+  emails: string[];
+  recipientColumnIds: string[];
+  subject: string;
+  message: string;
+  includeAll: boolean;
+  includedColumnIds: string[];
 }
 
 export type ImportOutcome = 'converted' | 'partial' | 'unconvertible';
@@ -39,8 +51,16 @@ export function capturedWorkflows(payload: unknown): CapturedWorkflow[] {
   const list = Array.isArray(payload) ? payload : payload && typeof payload === 'object' && Array.isArray((payload as { workflows?: unknown }).workflows) ? (payload as { workflows: unknown[] }).workflows : [];
   return list.map((w) => {
     const o = (w && typeof w === 'object' ? w : {}) as Record<string, unknown>;
-    return { name: text(o.name), status: text(o.status), trigger: text(o.trigger), actions: text(o.actions), recipients: text(o.recipients) };
+    return { name: text(o.name), status: text(o.status), trigger: text(o.trigger), actions: text(o.actions), recipients: text(o.recipients), api: apiDetail(o.api) };
   });
+}
+
+function apiDetail(v: unknown): ApiDetail | undefined {
+  if (!v || typeof v !== 'object') return undefined;
+  const o = v as Record<string, unknown>;
+  if (o.kind !== 'notify' && o.kind !== 'update_request') return undefined;
+  const strings = (x: unknown) => (Array.isArray(x) ? x.filter((s): s is string => typeof s === 'string') : []);
+  return { kind: o.kind, emails: strings(o.emails), recipientColumnIds: strings(o.recipientColumnIds), subject: text(o.subject), message: typeof o.message === 'string' ? o.message : '', includeAll: o.includeAll === true, includedColumnIds: strings(o.includedColumnIds) };
 }
 
 /* --------------------------------- triggers -------------------------------- */
@@ -117,6 +137,20 @@ const SUPPORTED: Record<string, ActionKind> = {
   'lock a row': 'lock_row',
   'unlock a row': 'unlock_row',
 };
+
+/** Recipients, subject, message and columns the API exposes for alerts and update requests; null when absent or the action kinds differ. */
+function fromApi(kind: ActionKind, api: ApiDetail | undefined, columns: ColumnRef[], notes: string[]): AutomationAction | null {
+  if (!api || (kind === 'notify') !== (api.kind === 'notify') || (kind !== 'notify' && kind !== 'request_update')) return null;
+  const known = new Set(columns.map((c) => c.id));
+  const recipients: Recipient[] = [...api.emails.map((email) => ({ type: 'email' as const, email })), ...api.recipientColumnIds.filter((id) => known.has(id)).map((columnId) => ({ type: 'column' as const, columnId }))];
+  // Templates reference columns by id; ids that do not exist here would render blank.
+  const message = api.message.replace(/\{\{c:([^}]+)\}\}/g, (m, id: string) => (known.has(id) ? m : ''));
+  const subject = api.subject.replace(/\{\{c:([^}]+)\}\}/g, (m, id: string) => (known.has(id) ? m : ''));
+  const included = api.includedColumnIds.filter((id) => known.has(id));
+  if (api.includedColumnIds.length > included.length) notes.push('Some included columns are not on the sheet and were left out.');
+  if (kind === 'notify') return { type: 'notify', recipients, subject, message, includeColumnIds: api.includeAll ? 'all' : included };
+  return { type: 'request_update', recipients, columnIds: included, message, expiresInDays: 14 };
+}
 
 function draftAction(kind: ActionKind, recipients: Recipient[]): { action: AutomationAction; note: string | null } {
   switch (kind) {
@@ -215,7 +249,7 @@ export function convertWorkflow(w: CapturedWorkflow, columns: ColumnRef[]): Conv
   const kinds: string[] = [];
   const names = w.actions.split(/,\s*/).map((a) => a.trim()).filter(Boolean);
   const recipientGaps: string[] = [];
-  const recipients = parseRecipients(w.recipients, columns, recipientGaps, notes);
+  const recipients = parseRecipients(w.recipients, columns, w.api ? [] : recipientGaps, w.api ? [] : notes);
   gaps.push(...recipientGaps);
   const recipientColumns = w.recipients.split(/,\s*/).filter((r) => /^Contacts in /i.test(r)).map((r) => r.replace(/^Contacts in /i, ''));
   if (recipientColumns.length) slots.push(`to:${recipientColumns.join('+')}`);
@@ -226,6 +260,11 @@ export function convertWorkflow(w: CapturedWorkflow, columns: ColumnRef[]): Conv
       continue;
     }
     kinds.push(kind);
+    const detailed = fromApi(kind, w.api, columns, notes);
+    if (detailed) {
+      actions.push(detailed);
+      continue;
+    }
     const { action, note } = draftAction(kind, kind === 'notify' || kind === 'request_update' ? recipients : []);
     actions.push(action);
     if (note) notes.push(note);

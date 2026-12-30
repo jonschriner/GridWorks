@@ -4,13 +4,14 @@ import { createDb } from './db/index.js';
 import { migrate } from './db/migrate.js';
 import { importWorkflowArtifacts } from './automation-import-run.js';
 
-const USAGE = 'Usage: automation-import-cli [--sheet <sheetId>] [--owner <email>] [--dry-run] [--report <file.json>]';
+const USAGE = 'Usage: automation-import-cli [--sheet <sheetId>] [--owner <email>] [--dry-run] [--update] [--report <file.json>]';
 
 function parseArgs(argv: string[]) {
-  const out: { sheet?: string; owner?: string; dryRun: boolean; report?: string } = { dryRun: false };
+  const out: { sheet?: string; owner?: string; dryRun: boolean; update: boolean; report?: string } = { dryRun: false, update: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--dry-run') out.dryRun = true;
+    else if (a === '--update') out.update = true;
     else if (a === '--sheet' || a === '--owner' || a === '--report') {
       const v = argv[++i];
       if (!v) throw new Error(`${a} needs a value. ${USAGE}`);
@@ -28,7 +29,7 @@ const cfg = loadConfig();
 const db = await createDb({ databaseUrl: cfg.databaseUrl, pgliteDataDir: cfg.pgliteDataDir, ssl: cfg.databaseSsl });
 try {
   await migrate(db, undefined, () => undefined);
-  const report = await importWorkflowArtifacts(db, { sheetId: args.sheet, owner: args.owner, dryRun: args.dryRun });
+  const report = await importWorkflowArtifacts(db, { sheetId: args.sheet, owner: args.owner, dryRun: args.dryRun, update: args.update });
   if (!report.available) {
     console.log('No import_artifacts table found: run the importer SQL (import_out/*/002_artifacts.sql) first. Nothing to do.');
   } else {
